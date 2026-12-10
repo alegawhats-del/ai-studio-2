@@ -21,5 +21,6 @@ done
 export MAX_ACTIVE_JOBS_PER_USER="${MAX_ACTIVE_JOBS_PER_USER:-3}"
 [ -n "${LLM_SYSTEM_PROMPT:-}" ] && export LLM_SYSTEM_PROMPT
 cd "$ROOT"
-exec "$ROOT/venv/bin/uvicorn" app.main:app --host 127.0.0.1 --port "${APP_PORT:-8000}" \
+# APP_HOST=0.0.0.0 открывает сайт по IP сервера (без шифрования): только для теста, для работы — домен через туннель
+exec "$ROOT/venv/bin/uvicorn" app.main:app --host "${APP_HOST:-127.0.0.1}" --port "${APP_PORT:-8000}" \
   --proxy-headers --forwarded-allow-ips '*' --timeout-keep-alive 75
