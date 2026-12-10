@@ -56,11 +56,35 @@ def _start_wait(default: int) -> int:
         return default
 
 
+def _log_size() -> int:
+    try:
+        return os.path.getsize(os.path.join(ROOT, "logs", "llm.log"))
+    except OSError:
+        return 0
+
+
+def _starts_since(pos: int) -> int:
+    """Сколько раз модель запускалась с момента переключения: три запуска подряд без ответа — она падает, ждать дальше незачем."""
+    try:
+        with open(os.path.join(ROOT, "logs", "llm.log"), "rb") as f:
+            if _log_size() < pos:
+                pos = 0   # лог перевернулся
+            f.seek(pos)
+            return f.read().count(b"\nllama-server ")
+    except OSError:
+        return 0
+
+
 async def _wait_healthy(seconds: int) -> bool:
+    pos = _log_size()
+    await asyncio.sleep(4)   # прежний процесс ещё может отвечать, пока его останавливают
     for _ in range(_start_wait(seconds) // 3):
         await asyncio.sleep(3)
         if await llm.health():
             return True
+        if _starts_since(pos) >= 3:
+            log.warning("модель падает при запуске (три попытки подряд) — не жду")
+            return False
     return False
 
 

@@ -3,6 +3,7 @@
 #   ./install.sh            — всё по порядку (можно запускать повторно, сделанные шаги пропускаются)
 #   ./install.sh models     — только скачать и подготовить модель
 #   ./install.sh llm        — какой квант стоит; ./install.sh llm IQ2_XXS — сменить; llm back — вернуть; llm clean — удалить лишнее
+#   ./install.sh bench      — замер скорости модели в текущем режиме
 #   ./install.sh update     — после обновления файлов: доставить зависимости, песочницу и перезапустить приложение
 #   ./install.sh redo ШАГ   — повторить шаг: net apt app llama cloudflared admin sandbox
 set -euo pipefail
@@ -252,6 +253,10 @@ case "${1:-all}" in
       die "Вернул прошлую модель."
     fi
     exit 1
+    ;;
+  bench)
+    # замер скорости модели в текущем режиме
+    LLM_URL="${LLM_URL:-http://127.0.0.1:8081}" "$ROOT/venv/bin/python" "$ROOT/scripts/bench.py"
     ;;
   redo)
     [ -n "${2:-}" ] || die "Укажи шаг: net apt app llama cloudflared admin sandbox"
