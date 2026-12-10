@@ -307,7 +307,9 @@ def cmd_ds(repo, quant, engram_repo):
     for src, name, size in [(repo, n, sizes[n]) for n in parts] + [(eng_src, eng, (sizes if eng_src == repo else names_e).get(eng, 0))]:
         if not os.path.exists(os.path.join(dest, name)):
             need += size
-    done_new = glob.glob(os.path.join(dest, f"*-{quant}-00001-of-00006.gguf"))
+    # перевод считается сделанным, только когда на месте все пять новых частей (после сбоя остаётся одна-две)
+    new_parts = [os.path.join(dest, re.sub(r"-(\d+)-of-00004\.gguf$", "", os.path.basename(parts[0])) + f"-{i:05d}-of-00006.gguf") for i in range(1, 6)]
+    done_new = old_layout and all(os.path.isfile(x) and not os.path.islink(x) for x in new_parts)
     if old_layout and not done_new:
         need += back   # место под переписанные части
     free = _free_gb(dest)
@@ -335,12 +337,31 @@ def cmd_ds(repo, quant, engram_repo):
         import subprocess
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "gguf", "numpy"], check=False)
         help_text = subprocess.run([sys.executable, conv_path, "--help"], capture_output=True, text=True).stdout
-        cmd = [sys.executable, conv_path, dest]
-        if "--delete-old" in help_text and os.environ.get("DS_DELETE_OLD", "1") == "1":
+        for x in new_parts + [new_parts[0].replace("-00001-of-", "-00006-of-")]:   # хвосты прошлой неудачной попытки
+            if os.path.lexists(x):
+                os.remove(x)
+        olds = [os.path.join(dest, n) for n in parts]
+        cmd = [sys.executable, conv_path] + olds + ["--engram", os.path.join(dest, eng)]
+        derived = repo != engram_repo
+        if derived and "--no-verify" in help_text:
+            # скрипт сверяет результат с контрольными суммами файлов ISTA. У доработанных весов (например без отказов)
+            # суммы другие по определению, поэтому сверку отключаем и проверяем сами: все части на месте и общий вес сходится
+            cmd.append("--no-verify")
+        elif "--delete-old" in help_text and os.environ.get("DS_DELETE_OLD", "1") == "1":
             cmd.append("--delete-old")   # старые части удаляются только после проверки новых
         print(" ".join(cmd))
         r = subprocess.run(cmd)
-        if r.returncode != 0 or not glob.glob(os.path.join(dest, f"*-{quant}-00001-of-00006.gguf")):
+        got = [x for x in new_parts if os.path.isfile(x)]
+        new_size = sum(os.path.getsize(x) for x in got)
+        old_size = sum(os.path.getsize(x) for x in olds if os.path.isfile(x)) or back
+        good = r.returncode == 0 and len(got) == 5 and new_size >= old_size * 0.98
+        if good and derived and os.environ.get("DS_DELETE_OLD", "1") == "1":
+            for x in olds:
+                if os.path.isfile(x):
+                    os.remove(x)
+            print(f"Старые части удалены, освободилось {human(old_size)}")
+        if not good:
+            print(f"Новых частей: {len(got)} из 5, вес {human(new_size)} против {human(old_size)} у старых")
             print("❌ Переписать не получилось. Справка скрипта:\n" + help_text[:3000])
             print(f"Запусти его руками по этой справке в папке {dest}, потом повтори ./install.sh models.\n"
                   "Либо укажи в config.env репозиторий, где модель уже в раскладке llama.cpp (6 частей).")
