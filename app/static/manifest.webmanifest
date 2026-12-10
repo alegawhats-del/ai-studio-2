@@ -1,0 +1,22 @@
+{
+ "name": "AutoPrime AI",
+ "short_name": "AutoPrime AI",
+ "start_url": "/",
+ "scope": "/",
+ "display": "standalone",
+ "background_color": "#0C1322",
+ "theme_color": "#0C1322",
+ "icons": [
+  {
+   "src": "/static/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/static/notify.png",
+   "sizes": "256x256",
+   "type": "image/png",
+   "purpose": "any maskable"
+  }
+ ]
+}

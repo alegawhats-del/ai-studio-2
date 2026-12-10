@@ -1,0 +1,18 @@
+# секреты и данные сервера — никогда не в репозиторий
+config.env
+config.env.bak
+.netenv
+data/
+logs/
+run/
+.done/
+venv/
+workflows/*.json
+__pycache__/
+*.pyc
+# модели и сторонние программы ставит install.sh
+ComfyUI/
+llama.cpp/
+models/
+*.gguf
+*.safetensors

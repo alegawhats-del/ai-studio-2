@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0C1322">
+<script>try { if (localStorage.getItem("ap_theme") === "light") document.documentElement.dataset.theme = "light"; } catch (_) {}</script>
+<title>AutoPrime AI</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%230C1322'/><path d='M6 21 L20 9 L26 9 L12 21 Z' fill='%23E6C48F'/></svg>">
+<link rel="preload" href="/static/fonts/onest-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/vendor/hljs.css?v=__V__">
+<link rel="stylesheet" href="/static/style.css?v=__V__">
+</head>
+<body data-mode="text">
+
+<!-- вход -->
+<div id="login" class="login" hidden>
+  <div class="login-art" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="login-inner">
+    <div class="login-copy">
+      <div class="wordmark"><span class="brand-name">AutoPrime</span><em>AI</em></div>
+      <h1>Тексты, фото и&nbsp;видео для&nbsp;работы с&nbsp;клиентами</h1>
+      <p>Собственный сервер команды. Запросы и файлы не уходят сторонним сервисам.</p>
+    </div>
+    <form id="loginForm" class="login-form" autocomplete="on">
+      <label>Логин
+        <input id="lUser" name="username" autocomplete="username" autocapitalize="none" required>
+      </label>
+      <label>Пароль
+        <input id="lPass" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <label id="lCodeRow" hidden>Код из приложения
+        <input id="lCode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="6 цифр">
+      </label>
+      <div id="lErr" class="form-err" role="alert"></div>
+      <button class="btn btn-accent btn-lg" type="submit">Войти</button>
+    </form>
+  </div>
+</div>
+
+<!-- приложение -->
+<div id="app" class="app" hidden>
+  <aside id="sidebar" class="sidebar">
+    <div class="side-head">
+      <div class="wordmark sm"><span class="brand-name">AutoPrime</span><em>AI</em></div>
+      <button id="sideClose" class="icon-btn only-mobile" aria-label="Закрыть меню" data-icon="x"></button>
+    </div>
+    <button id="newChat" class="btn btn-new"><span data-icon="plus"></span>Новый чат</button>
+    <label class="side-search">
+      <span data-icon="search"></span>
+      <input id="chatSearch" name="ap-search" type="search" placeholder="Найти чат" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other">
+    </label>
+    <nav id="chatList" class="chat-list" aria-label="Чаты и проекты"></nav>
+    <div class="side-foot">
+      <div id="miniMon" class="minimon" hidden></div>
+      <div id="svc" class="svc" title="Состояние моделей"></div>
+      <div class="me-row">
+        <div class="avatar" id="meAvatar"></div>
+        <div class="me-name" id="meName"></div>
+        <button id="themeBtn" class="icon-btn" title="Светлая тема" aria-label="Светлая тема"></button>
+        <button id="settingsBtn" class="icon-btn" title="Настройки" aria-label="Настройки" data-icon="sliders"></button>
+        <button id="adminBtn" class="icon-btn" title="Админка" aria-label="Админка" data-icon="shield" hidden></button>
+        <button id="logoutBtn" class="icon-btn" title="Выйти" aria-label="Выйти" data-icon="logout"></button>
+      </div>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button id="menuBtn" class="icon-btn only-mobile" aria-label="Меню" data-icon="menu"></button>
+      <button id="projChip" class="proj-chip" hidden><span data-icon="layers"></span><span id="projChipName"></span></button>
+      <div id="chatTitle" class="chat-title">Новый чат</div>
+      <div id="presence" class="presence" hidden aria-label="Кто сейчас в студии"><div class="pr-track"></div></div>
+      <button id="filesBtn" class="btn btn-ghost btn-sm" title="Файлы чата"><span data-icon="folder"></span><span class="hide-xs">Файлы</span><b id="filesCount" hidden></b></button>
+    </header>
+
+    <section id="scroller" class="scroller">
+      <div id="thread" class="thread">
+        <div id="empty" class="empty">
+          <h1 id="hello">Что сделаем?</h1>
+          <div class="starters" id="starters"></div>
+        </div>
+      </div>
+    </section>
+
+    <button id="jump" class="jump" aria-label="К последнему сообщению" data-icon="down" hidden></button>
+
+    <footer class="dock">
+      <div id="dropHint" class="drop-hint" hidden>Отпусти, чтобы прикрепить</div>
+      <div id="planBar" class="plan" hidden></div>
+      <div id="queueBar" class="queue" hidden></div>
+      <div class="composer" id="composer">
+        <div class="drl" aria-hidden="true"></div>
+        <div class="composer-top">
+          <div class="drive" role="tablist" aria-label="Режим">
+            <span class="drive-knob" aria-hidden="true"></span>
+            <button class="drive-pos" role="tab" data-mode="text"><span data-icon="chat"></span>Текст</button>
+            <button class="drive-pos" role="tab" data-mode="image"><span data-icon="image"></span>Фото</button>
+            <button class="drive-pos" role="tab" data-mode="video"><span data-icon="video"></span>Видео</button>
+          </div>
+          <span id="hint" class="hint"></span>
+          <button id="ctxBtn" class="ctx" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100"/></svg><span id="ctxText"></span></button>
+        </div>
+        <div id="attachRow" class="attach-row"></div>
+        <textarea id="input" name="ap-message" rows="1" placeholder="Напиши сообщение" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other"></textarea>
+        <div class="composer-bar">
+          <button id="attachBtn" class="icon-btn" title="Прикрепить файл" aria-label="Прикрепить файл" data-icon="clip"></button>
+          <input id="fileInput" type="file" multiple hidden>
+          <div class="opts" id="opts"></div>
+          <button id="sendBtn" class="send" title="Отправить" aria-label="Отправить"><span data-icon="up"></span></button>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <aside id="files" class="files" aria-label="Файлы чата">
+    <header class="files-head">
+      <button id="filesBack" class="icon-btn" aria-label="К списку" data-icon="back" hidden></button>
+      <div id="filesTitle" class="files-title">Файлы чата</div>
+      <a id="fileDownload" class="icon-btn" title="Скачать" aria-label="Скачать" data-icon="download" hidden></a>
+      <button id="filesClose" class="icon-btn" aria-label="Закрыть" data-icon="x"></button>
+    </header>
+    <div id="filesBody" class="files-body"></div>
+  </aside>
+</div>
+
+<!-- документ: предпросмотр, PDF, комментарии к фрагментам -->
+<aside id="doc" class="doc" aria-label="Документ" hidden>
+  <header class="doc-head">
+    <input id="docTitle" name="ap-doc-title" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other" class="doc-title" aria-label="Название документа" placeholder="Название документа">
+    <button id="docPdf" class="btn btn-accent btn-sm" type="button"><span data-icon="download"></span><span>PDF</span></button>
+    <button id="docClose" class="icon-btn" aria-label="Закрыть" data-icon="x"></button>
+  </header>
+  <div class="doc-scroll" id="docScroll"><article id="docBody" class="paper"></article></div>
+</aside>
+
+<!-- ответ на выделенный фрагмент -->
+<div id="selPop" class="selpop" hidden>
+  <blockquote id="selQuote" class="selpop-quote"></blockquote>
+  <div class="selpop-row">
+    <textarea id="selNote" name="ap-note" rows="1" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other" placeholder="Что сказать об этом фрагменте" aria-label="Комментарий к выделенному"></textarea>
+    <button id="selAdd" class="icon-btn" type="button" title="В поле ввода (Enter)" aria-label="Добавить в поле ввода" data-icon="reply"></button>
+    <button id="selSend" class="icon-btn send-mini" type="button" title="Отправить сразу (Ctrl+Enter)" aria-label="Отправить сразу" data-icon="up"></button>
+  </div>
+</div>
+
+<!-- модальные окна -->
+<div id="modal" class="modal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <header class="sheet-head">
+      <div id="sheetTabs" class="tabs"></div>
+      <button id="modalClose" class="icon-btn" aria-label="Закрыть" data-icon="x"></button>
+    </header>
+    <div id="sheetBody" class="sheet-body"></div>
+  </div>
+</div>
+
+<div id="dialog" class="modal" hidden>
+  <div class="sheet sheet-sm" role="alertdialog" aria-modal="true">
+    <div class="sheet-body">
+      <p id="dialogText" class="dialog-text"></p>
+      <input id="dialogInput" class="field" hidden>
+      <div class="dialog-actions">
+        <button id="dialogCancel" class="btn btn-ghost">Отмена</button>
+        <button id="dialogOk" class="btn btn-accent">Ок</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="lightbox" class="lightbox" hidden><img alt=""></div>
+<div id="toast" class="toast" hidden role="status"></div>
+
+<script src="/static/vendor/marked.js?v=__V__"></script>
+<script src="/static/vendor/purify.js?v=__V__"></script>
+<script src="/static/vendor/highlight.js?v=__V__"></script>
+<script src="/static/vendor/qrcode.js?v=__V__"></script>
+<script src="/static/app.js?v=__V__"></script>
+</body>
+</html>
