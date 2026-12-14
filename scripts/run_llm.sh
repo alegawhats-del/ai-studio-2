@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Запуск llama-server для одной роли: bash run_llm.sh architect | agent
+source "$(dirname "$0")/lib.sh"
+load_config
+ROLE="${1:-architect}"
+BIN="$LLAMA_DIR/build/bin/llama-server"
+
+if [ "$ROLE" = "agent" ]; then
+  URL="${AGENT_LLM_URL:-}"
+  if [ -z "$URL" ] || [ "${AGENT_ENGINE:-llama}" != "llama" ]; then
+    echo "Агент: отдельная модель не задана или запущена вне студии (AGENT_ENGINE=${AGENT_ENGINE:-}). llama-server не запускаю."
+    exec sleep infinity
+  fi
+  MODEL="${AGENT_MODEL_PATH:-}"; MMPROJ="${AGENT_MMPROJ_PATH:-}"
+  ALIAS="${AGENT_LLM_MODEL:-agent}"
+  CTX="${AGENT_CTX:-131072}"; NP="${AGENT_PARALLEL:-3}"
+  CPU_MOE="${AGENT_CPU_MOE:-0}"; EXTRA="${AGENT_EXTRA_ARGS:-}"
+  DEFAULT_PORT=8082
+else
+  URL="${LLM_URL:-http://127.0.0.1:8081}"
+  if [ "${LLM_ENGINE:-llama}" != "llama" ]; then
+    echo "Архитектор: движок ${LLM_ENGINE} — модель запущена отдельно, студия ходит на $URL. llama-server не запускаю."
+    exec sleep infinity
+  fi
+  MODEL="${ARCHITECT_MODEL_PATH:-}"; MMPROJ="${ARCHITECT_MMPROJ_PATH:-}"
+  ALIAS="${LLM_MODEL:-architect}"
+  CTX="${ARCHITECT_CTX:-131072}"; NP="${ARCHITECT_PARALLEL:-2}"
+  # размер контекста, выбранный в Админке → Мониторинг, важнее config.env
+  if [ -f "$ROOT/data/llm_ctx" ]; then _c="$(tr -dc '0-9' < "$ROOT/data/llm_ctx")"; [ -n "$_c" ] && [ "$_c" -ge 4096 ] && CTX="$_c"; fi
+  CPU_MOE="${ARCHITECT_CPU_MOE:-0}"; EXTRA="${ARCHITECT_EXTRA_ARGS:-}"
+  # режим распределения модели между видеокартой и оперативкой, выбранный в Админке → Мониторинг
+  PROFILE="$(cat "$ROOT/data/llm_profile" 2>/dev/null || true)"
+  case "$PROFILE" in
+    text) CPU_MOE=0 ;;
+    balance) CPU_MOE="${ARCHITECT_MOE_BALANCE:-auto}" ;;
+    media) CPU_MOE="${ARCHITECT_CPU_MOE:-0}" ;;
+  esac
+  echo "Режим видеокарты: ${PROFILE:-по config.env}"
+  DEFAULT_PORT=8081
+fi
+
+if [ ! -x "$BIN" ] || [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
+  echo "Модель роли $ROLE не готова (нет llama-server или файла модели). Запусти ./install.sh models"
+  sleep 300
+  exit 1
+fi
+PORT="$(printf '%s' "$URL" | sed -n 's#.*:\([0-9][0-9]*\)/*$#\1#p')"; PORT="${PORT:-$DEFAULT_PORT}"
+echo "Роль: $ROLE, модель: $(basename "$MODEL"), контекст на один чат: $CTX, мест: $NP"
+HELP="$("$BIN" --help 2>&1 || true)"
+ARGS=(-m "$MODEL" --host 127.0.0.1 --port "$PORT" -a "$ALIAS" --jinja
+      -c $((CTX * NP)) -np "$NP" -t "${LLM_THREADS:-16}")
+if [ -n "${LLM_KV_TYPE:-}" ]; then ARGS+=(--cache-type-k "$LLM_KV_TYPE" --cache-type-v "$LLM_KV_TYPE"); fi
+if [ -n "$MMPROJ" ] && [ -f "$MMPROJ" ]; then ARGS+=(--mmproj "$MMPROJ"); fi
+if [ -n "$EXTRA" ]; then read -r -a _extra <<< "$EXTRA"; ARGS+=("${_extra[@]}"); fi
+
+NGPU="$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l)"; [ "${NGPU:-0}" -ge 1 ] || NGPU=1
+HAS_FIT=0; printf '%s' "$HELP" | grep -q -- "--fit" && HAS_FIT=1
+if [ "$CPU_MOE" = "auto" ] && [ "$HAS_FIT" = 0 ]; then
+  echo "В этой сборке llama.cpp нет автоматической раскладки (--fit): кладу всё на видеокарту"
+  CPU_MOE=0
+fi
+case "$CPU_MOE" in
+  all) ARGS+=(-ngl 999 --cpu-moe) ;;           # MoE: эксперты в оперативке, общие слои на карте
+  0|"") ARGS+=(-ngl "${LLM_GPU_LAYERS:-999}") ;; # всё на видеокарте
+  auto)
+    # llama.cpp сам меряет свободную видеопамять и кладёт на карты столько модели, сколько помещается вместе с контекстом
+    ARGS+=(--fit on)
+    printf '%s' "$HELP" | grep -q -- "--fit-target" && ARGS+=(--fit-target "${LLM_FIT_TARGET:-2048}")
+    ;;
+  *) ARGS+=(-ngl 999 --n-cpu-moe "$CPU_MOE") ;;  # N слоёв экспертов в оперативке
+esac
+echo "llama-server ${ARGS[*]}"
+exec "$BIN" "${ARGS[@]}"

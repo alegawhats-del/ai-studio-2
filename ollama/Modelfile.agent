@@ -1,0 +1,4 @@
+# Ollama: модель Агента.  docker compose exec ollama ollama create agent -f /modelfiles/Modelfile.agent
+FROM /models/agent.gguf
+PARAMETER num_ctx 131072
+PARAMETER temperature 0.2

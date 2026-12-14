@@ -1,0 +1,6 @@
+# Ollama: модель Архитектора. GGUF лежит в ./models, создать модель:
+#   docker compose exec ollama ollama create architect -f /modelfiles/Modelfile.architect
+# Системный промт и роль задаёт студия, здесь только файл и параметры.
+FROM /models/architect.gguf
+PARAMETER num_ctx 131072
+PARAMETER temperature 0.6

@@ -1,0 +1,196 @@
+/* AI Studio — «рабочая станция»: графит, тонкие линии, два сигнальных цвета ролей.
+   Фиолетовый — Архитектор (думает, планирует, проверяет), лаймовый — Агент (делает).
+   Слой поверх style.css: меняет токены и ключевые компоненты, разметку не трогает. */
+
+:root {
+  --lacquer: #08090C;
+  --panel: #0E1015;
+  --raised: #161921;
+  --raised-2: #1D212B;
+  --line: #232733;
+  --line-soft: rgba(255, 255, 255, .06);
+  --line-strong: #323849;
+  --text: #ECEEF3;
+  --text-2: #C5CAD6;
+  --text-strong: #fff;
+  --muted: #8A91A3;
+  --faint: #5A6173;
+  --hover: rgba(255, 255, 255, .045);
+  --hover-soft: rgba(255, 255, 255, .03);
+  --code-bg: #0A0B0F;
+  --sunken: rgba(0, 0, 0, .35);
+  --shadow: rgba(0, 0, 0, .7);
+  --arch: #A78BFA;
+  --arch-ink: #160B33;
+  --agent: #C6F24E;
+  --agent-ink: #142000;
+  --champagne: var(--arch);
+  --light: var(--agent);
+  --light-ink: var(--agent-ink);
+  --ok: #5EE0A8;
+  --bad: #FF7A6B;
+  --r-l: 20px;
+}
+html[data-theme="light"] {
+  --lacquer: #F4F5F8;
+  --panel: #FFFFFF;
+  --raised: #EEF0F4;
+  --raised-2: #E4E7EE;
+  --line: #DADDE5;
+  --line-soft: rgba(10, 15, 30, .07);
+  --line-strong: #C3C8D3;
+  --arch: #6D4AE0;
+  --agent: #4E7A00;
+  --agent-ink: #F3FFD6;
+  --code-bg: #F7F8FA;
+}
+
+body { background: var(--lacquer); }
+
+/* ---------- бренд ---------- */
+.wordmark { align-items: center; gap: 10px; }
+.wordmark .logo { position: relative; width: 26px; height: 26px; flex: none; }
+.wordmark .logo i { position: absolute; top: 5px; width: 16px; height: 16px; border-radius: 50%; }
+.wordmark .logo i:first-child { left: 0; background: var(--arch); box-shadow: 0 0 18px color-mix(in srgb, var(--arch) 60%, transparent); }
+.wordmark .logo i:last-child { right: 0; background: var(--agent); mix-blend-mode: screen; opacity: .92; box-shadow: 0 0 18px color-mix(in srgb, var(--agent) 45%, transparent); }
+html[data-theme="light"] .wordmark .logo i:last-child { mix-blend-mode: multiply; }
+.wordmark.sm .logo { width: 22px; height: 22px; }
+.wordmark.sm .logo i { width: 13px; height: 13px; top: 4px; }
+.wordmark em { color: var(--muted); border-color: var(--line-strong); text-transform: uppercase; letter-spacing: .12em; font-size: 10px; }
+
+/* ---------- вход ---------- */
+.login { background:
+  radial-gradient(40% 50% at 18% 30%, color-mix(in srgb, var(--arch) 16%, transparent), transparent 70%),
+  radial-gradient(36% 46% at 82% 72%, color-mix(in srgb, var(--agent) 10%, transparent), transparent 70%),
+  var(--lacquer); }
+.login-art { background-image:
+  linear-gradient(var(--line-soft) 1px, transparent 1px),
+  linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(70% 60% at 50% 50%, #000, transparent 85%); }
+.login-art i { display: none; }
+.login-copy h1 { font-weight: 500; background: linear-gradient(100deg, var(--text) 30%, color-mix(in srgb, var(--arch) 70%, var(--text)) 70%, var(--agent));
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.login-roles { display: flex; align-items: center; gap: 12px; margin-top: 28px; font: 500 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.login-roles span[class^="r-"]:not(.r-sep) { padding: 8px 12px; border-radius: 8px; border: 1px solid; }
+.login-roles .r-arch { color: var(--arch); border-color: color-mix(in srgb, var(--arch) 40%, transparent); background: color-mix(in srgb, var(--arch) 8%, transparent); }
+.login-roles .r-agent { color: var(--agent); border-color: color-mix(in srgb, var(--agent) 40%, transparent); background: color-mix(in srgb, var(--agent) 7%, transparent); }
+.login-roles .r-sep { width: 36px; height: 1px; background: linear-gradient(90deg, var(--arch), var(--agent)); position: relative; }
+.login-roles .r-sep::after { content: ""; position: absolute; right: -2px; top: -3px; border: 3.5px solid transparent; border-left-color: var(--agent); }
+.login-form { border-radius: var(--r-l); background: color-mix(in srgb, var(--panel) 80%, transparent); }
+.login-form .btn-accent { background: linear-gradient(100deg, var(--arch), var(--agent)); color: #0A0B10; }
+
+/* ---------- кнопки ---------- */
+.btn { border-radius: 10px; }
+.btn-accent { background: var(--agent); color: var(--agent-ink); }
+.btn-accent:hover { background: color-mix(in srgb, var(--agent) 88%, #fff); }
+
+/* ---------- каркас ---------- */
+@media (min-width: 1101px) { .app { grid-template-columns: 272px minmax(0, 1fr) auto; } body.doc-open .app { grid-template-columns: minmax(0, 1fr) auto; } }
+.sidebar { background: var(--panel); border-right: 1px solid var(--line-soft); padding: 16px 10px 10px; }
+.btn-new { height: 40px; border: 1px solid var(--line); background: var(--raised); justify-content: flex-start; gap: 10px; border-radius: 10px; }
+.btn-new:hover { border-color: color-mix(in srgb, var(--agent) 50%, var(--line)); background: color-mix(in srgb, var(--agent) 7%, var(--raised)); }
+.btn-new .ico { color: var(--agent); }
+.side-search { border: 1px solid transparent; }
+.side-search:focus-within { border-color: var(--line); background: var(--lacquer); }
+.chat-group { font: 500 10.5px/1 var(--mono); text-transform: uppercase; letter-spacing: .1em; padding: 16px 10px 8px; }
+.chat-item { height: 34px; border-radius: 8px; }
+.chat-item.active { background: var(--raised); }
+.chat-item.active::before { background: linear-gradient(var(--arch), var(--agent)); box-shadow: none; width: 2px; }
+.svc { flex-wrap: wrap; gap: 6px; }
+.svc span { padding: 3px 8px 3px 7px; border-radius: 6px; background: var(--raised); font: 500 11px/1.4 var(--mono); color: var(--muted); }
+.svc span.on::before { background: var(--ok); box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 70%, transparent); }
+body.split .svc span:nth-child(1).on::before { background: var(--arch); box-shadow: 0 0 8px var(--arch); }
+body.split .svc span:nth-child(2).on::before { background: var(--agent); box-shadow: 0 0 8px var(--agent); }
+.avatar { background: linear-gradient(135deg, color-mix(in srgb, var(--arch) 40%, var(--raised)), color-mix(in srgb, var(--agent) 25%, var(--raised))); color: var(--text-strong); }
+
+.main::before { bottom: -220px; height: 460px;
+  background: radial-gradient(50% 100% at 35% 100%, color-mix(in srgb, var(--arch) 9%, transparent), transparent 70%),
+              radial-gradient(45% 90% at 70% 100%, color-mix(in srgb, var(--agent) 6%, transparent), transparent 70%); }
+.topbar { border-bottom: 1px solid var(--line-soft); height: 52px; backdrop-filter: blur(10px); }
+.chat-title { font-weight: 500; color: var(--text); }
+.proj-chip { border-radius: 8px; }
+
+/* ---------- пустой экран ---------- */
+.empty { padding-top: 11vh; }
+.empty h1 { font-weight: 500; margin-bottom: 36px; background: linear-gradient(100deg, var(--text) 40%, var(--arch) 75%, var(--agent));
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.starters.ws { border-top: 0; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.starters.ws .starter-col { padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: color-mix(in srgb, var(--panel) 70%, transparent);
+  position: relative; overflow: hidden; transition: border-color .2s var(--ease), transform .2s var(--ease); }
+.starters.ws .starter-col + .starter-col { padding-left: 16px; border-left: 1px solid var(--line); }
+.starters.ws .starter-col::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--c); opacity: .8; }
+.starters.ws .starter-col:hover { border-color: color-mix(in srgb, var(--c) 45%, var(--line)); transform: translateY(-2px); }
+.starters.ws .starter-col h2 { color: var(--c); font-weight: 600; }
+.starters.ws .starter-col h2 small { margin-left: auto; font: 500 10px/1 var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--faint); }
+.starters.ws .starter-col button { font-size: 14px; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.starters.ws .starter-col h2 + button { border-top: 0; }
+
+/* ---------- сообщения ---------- */
+.bubble { background: var(--raised); border: 1px solid var(--line); border-radius: 16px 16px 4px 16px; }
+.md :not(pre) > code { background: var(--raised); border: 1px solid var(--line-soft); }
+.code { border-radius: 12px; border-color: var(--line); }
+.code-head { background: var(--raised); font-size: 11.5px; letter-spacing: .02em; }
+.caret::after { background: var(--agent); }
+
+/* размышления и проходы ролей */
+.think .think-body { border-left-color: var(--line-strong); font-family: var(--mono); font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.think.role-architect { border: 1px solid color-mix(in srgb, var(--arch) 28%, var(--line)); background: color-mix(in srgb, var(--arch) 5%, transparent); border-radius: 12px; padding: 6px 12px 6px 12px; }
+.think.role-architect summary { margin-left: -4px; color: var(--arch); }
+.think.role-architect summary::before { content: "А"; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font: 700 10px/1 var(--mono);
+  background: var(--arch); color: var(--arch-ink); }
+.think.role-architect .think-body { border-left-color: color-mix(in srgb, var(--arch) 45%, transparent); max-height: 340px; }
+.think.role-architect.live summary .pulse { background: var(--arch); }
+.md.role-architect { border-left: 2px solid var(--arch); padding: 4px 0 4px 14px; }
+.md.role-architect strong:first-child { color: var(--arch); }
+
+/* шаги агента */
+.step-head .lbl b { color: var(--text); }
+.step .st.spin { border-top-color: var(--agent); }
+.step.ok .st { color: var(--agent); }
+
+/* ранние сообщения */
+.older { display: block; margin: 4px auto 20px; height: 32px; padding: 0 14px; border-radius: 16px; border: 1px dashed var(--line-strong); color: var(--muted); font-size: 13px; }
+.older:hover { color: var(--text); border-style: solid; }
+
+/* ---------- панель ввода ---------- */
+.composer { border-radius: 18px; background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(16px);
+  box-shadow: 0 0 0 1px var(--line-soft), 0 30px 70px -30px var(--shadow); }
+.composer:focus-within { border-color: color-mix(in srgb, var(--agent) 32%, var(--line));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--agent) 18%, transparent), 0 0 40px -10px color-mix(in srgb, var(--agent) 22%, transparent), 0 30px 70px -30px var(--shadow); }
+.drl { background: linear-gradient(90deg, transparent, var(--arch) 25%, var(--agent) 75%, transparent); opacity: .7;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--arch) 40%, transparent); }
+.send { background: var(--agent) !important; color: var(--agent-ink) !important; }
+.chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--agent) 40%, transparent); background: color-mix(in srgb, var(--agent) 11%, transparent); color: var(--text); }
+select.chip.on, .dd.chip.on { background-color: color-mix(in srgb, var(--arch) 12%, transparent); border-color: color-mix(in srgb, var(--arch) 40%, transparent); }
+.pop, .dd-pop { border-radius: 14px; background: var(--raised); }
+.pop-o[aria-pressed="true"] { background: color-mix(in srgb, var(--agent) 14%, transparent); color: var(--agent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent) 40%, transparent); }
+
+/* ---------- окна и админка ---------- */
+.modal { background: rgba(3, 4, 8, .72); }
+.sheet { border-radius: var(--r-l); background: var(--panel); }
+.tab[aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px 0 var(--agent); border-radius: 10px 10px 4px 4px; }
+.form-h { font: 600 11px/1 var(--mono) !important; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.seg-b[aria-pressed="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent) 45%, var(--line)); }
+.seg.seg-wrap { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.seg.seg-sm { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 6px; }
+.seg.seg-sm .seg-b { height: 30px; font-size: 12.5px; }
+.dd-field { width: 100%; height: 44px; justify-content: space-between; display: flex; align-items: center; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--lacquer); }
+
+.role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.role-card { border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: var(--raised); display: grid; gap: 8px; position: relative; overflow: hidden; }
+.role-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--faint); }
+.role-grid .role-card:nth-child(1)::before { background: var(--arch); }
+.role-grid .role-card:nth-child(2)::before { background: var(--agent); }
+.role-head { display: flex; align-items: center; gap: 8px; }
+.role-head b { font-weight: 600; }
+.role-eng { margin-left: auto; font: 500 11px/1 var(--mono); color: var(--faint); }
+.role-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+.role-card.ok .role-dot { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+.role-model { font: 500 13px/1.4 var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
+.role-card .sub { font-size: 12px; color: var(--faint); margin-top: 4px; }
+
+@media (max-width: 760px) {
+  .starters.ws { grid-template-columns: 1fr; }
+  .login-roles { margin-top: 18px; }
+}

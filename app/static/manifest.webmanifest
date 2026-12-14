@@ -1,0 +1,22 @@
+{
+ "name": "AI Studio",
+ "short_name": "AI Studio",
+ "start_url": "/",
+ "scope": "/",
+ "display": "standalone",
+ "background_color": "#08090C",
+ "theme_color": "#08090C",
+ "icons": [
+  {
+   "src": "/static/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/static/notify.png",
+   "sizes": "256x256",
+   "type": "image/png",
+   "purpose": "any maskable"
+  }
+ ]
+}
