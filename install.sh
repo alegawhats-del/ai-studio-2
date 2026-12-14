@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# AI Studio 2 — только текстовая модель DeepSeek-V4.1-Flash. Установка на GPU-сервер (Vast.ai / любой Ubuntu с NVIDIA).
+# AI Studio 2 — рабочая станция на двух локальных GGUF-моделях: Архитектор (рассуждает, планирует, проверяет)
+# и Агент (выполняет инструментами). Установка на GPU-сервер (любой Ubuntu с NVIDIA). Docker-вариант — docker-compose.yml.
 #   ./install.sh            — всё по порядку (можно запускать повторно, сделанные шаги пропускаются)
-#   ./install.sh models     — только скачать и подготовить модель
-#   ./install.sh llm        — какой квант стоит; ./install.sh llm IQ2_XXS — сменить; llm back — вернуть; llm clean — удалить лишнее
-#   ./install.sh bench      — замер скорости модели в текущем режиме
+#   ./install.sh models     — скачать модели из config.env (ARCHITECT_REPO/FILE, AGENT_REPO/FILE)
+#   ./install.sh models show | list РЕПО | clean [yes] | local architect|agent /путь/файл.gguf
+#   ./install.sh bench      — замер скорости Архитектора (bench agent — Агента)
 #   ./install.sh update     — после обновления файлов: доставить зависимости, песочницу и перезапустить приложение
 #   ./install.sh redo ШАГ   — повторить шаг: net apt app llama cloudflared admin sandbox
 set -euo pipefail
@@ -116,10 +117,6 @@ step_llama() {
     -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
   cmake --build "$LLAMA_DIR/build" --config Release -j "$JOBS" --target llama-server
   "$LLAMA_DIR/build/bin/llama-server" --version 2>&1 | head -3 || true
-  # DeepSeek-V4.1 понимают сборки b11870 и новее
-  if ! grep -rqs "deepseek41" "$LLAMA_DIR/src" 2>/dev/null; then
-    warn "В этой версии llama.cpp не вижу поддержки DeepSeek-V4.1 (deepseek41). Нужна сборка b11870 или новее."
-  fi
   ok "llama-server собран"
   done_mark llama
 }
@@ -179,9 +176,18 @@ step_sandbox() {
   done_mark sandbox
 }
 
-# ---------------------------------------------------------------- модель
-ds_download() {
-  DS_DELETE_OLD="${DS_DELETE_OLD:-1}" "$ROOT/venv/bin/python" "$ROOT/scripts/fetch_models.py" ds "$DS_REPO" "${1:-$DS_QUANT}" "${DS_ENGRAM_REPO:-ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF}"
+# ---------------------------------------------------------------- модели
+models_download() {
+  local PY="$ROOT/venv/bin/python" rc=0
+  if [ "${LLM_ENGINE:-llama}" = "llama" ]; then
+    if [ -n "${ARCHITECT_REPO:-}" ]; then "$PY" "$ROOT/scripts/fetch_gguf.py" get architect "$ARCHITECT_REPO" "${ARCHITECT_FILE:-*.gguf}" || rc=1
+    else warn "ARCHITECT_REPO пуст: положи файл сам и выполни ./install.sh models local architect /путь/model.gguf"; fi
+  fi
+  if [ -n "${AGENT_LLM_URL:-}" ] && [ "${AGENT_ENGINE:-llama}" = "llama" ]; then
+    if [ -n "${AGENT_REPO:-}" ]; then "$PY" "$ROOT/scripts/fetch_gguf.py" get agent "$AGENT_REPO" "${AGENT_FILE:-*.gguf}" || rc=1
+    else warn "AGENT_REPO пуст: положи файл сам и выполни ./install.sh models local agent /путь/model.gguf"; fi
+  fi
+  return $rc
 }
 
 wait_llm() {
@@ -205,8 +211,13 @@ step_start() {
 # ================================================================= main
 case "${1:-all}" in
   models)
-    ds_download
-    bash "$ROOT/ctl.sh" restart llm 2>/dev/null || true
+    if [ -n "${2:-}" ]; then
+      LLM_DIR="$LLM_DIR" "$ROOT/venv/bin/python" "$ROOT/scripts/fetch_gguf.py" "${@:2}"
+      [ "$2" = "local" ] && bash "$ROOT/ctl.sh" restart llm llm_agent 2>/dev/null || true
+      exit 0
+    fi
+    models_download
+    bash "$ROOT/ctl.sh" restart llm llm_agent 2>/dev/null || true
     ;;
   update)
     is_done net || step_net
@@ -222,41 +233,10 @@ case "${1:-all}" in
     bash "$ROOT/ctl.sh" status || true
     ok "Обновление применено. Обнови страницу в браузере (Ctrl+F5)."
     ;;
-  llm)
-    # ./install.sh llm — что стоит; llm IQ2_XXS — сменить квант; llm back — вернуть прошлый; llm clean — удалить неиспользуемые файлы
-    PY="$ROOT/venv/bin/python"
-    CUR="$LLM_DIR/current.env"
-    if [ "${2:-}" = "clean" ]; then
-      "$PY" "$ROOT/scripts/fetch_models.py" qwen-clean ${3:+--yes}
-      exit $?
-    fi
-    if [ -z "${2:-}" ]; then
-      log "Сейчас: $(grep -h '^QWEN_MODEL_PATH=' "$CUR" 2>/dev/null | cut -d= -f2- | xargs -r basename)"
-      echo "Кванты: IQ2_XS (155 ГБ, лучшее качество), IQ2_XXS (138 ГБ), IQ1_M (121 ГБ)"
-      echo "Сменить: ./install.sh llm IQ2_XXS    вернуть прошлый: ./install.sh llm back    удалить лишние файлы: ./install.sh llm clean"
-      exit 0
-    fi
-    if [ "$2" = "back" ]; then
-      [ -f "$CUR.prev" ] || die "Прошлой модели нет"
-      cp "$CUR" "$CUR.tmp" 2>/dev/null; mv "$CUR.prev" "$CUR"; mv "$CUR.tmp" "$CUR.prev" 2>/dev/null
-    else
-      [ -f "$CUR" ] && cp "$CUR" "$CUR.prev"
-      ds_download "$2" || { [ -f "$CUR.prev" ] && cp "$CUR.prev" "$CUR"; die "Не скачалось, модель не менял"; }
-    fi
-    bash "$ROOT/ctl.sh" restart llm
-    log "Жду, пока модель загрузится (может занять десятки минут)"
-    if wait_llm; then ok "Модель работает: $(grep -h '^QWEN_MODEL_PATH=' "$CUR" | cut -d= -f2- | xargs basename)"; exit 0; fi
-    warn "Модель не поднялась. Последние строки лога:"
-    tail -n 20 "$ROOT/logs/llm.log" 2>/dev/null || true
-    if [ -f "$CUR.prev" ]; then
-      cp "$CUR.prev" "$CUR"; bash "$ROOT/ctl.sh" restart llm
-      die "Вернул прошлую модель."
-    fi
-    exit 1
-    ;;
   bench)
     # замер скорости модели в текущем режиме
-    LLM_URL="${LLM_URL:-http://127.0.0.1:8081}" "$ROOT/venv/bin/python" "$ROOT/scripts/bench.py"
+    if [ "${2:-}" = "agent" ]; then U="${AGENT_LLM_URL:-}"; [ -n "$U" ] || die "Агент не задан (AGENT_LLM_URL)"; else U="${LLM_URL:-http://127.0.0.1:8081}"; fi
+    LLM_URL="$U" "$ROOT/venv/bin/python" "$ROOT/scripts/bench.py"
     ;;
   redo)
     [ -n "${2:-}" ] || die "Укажи шаг: net apt app llama cloudflared admin sandbox"
@@ -271,34 +251,34 @@ case "${1:-all}" in
     RAM_GB=$(free -g | awk '/^Mem:/{print $2}')
     VRAM_GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END{printf "%d", s/1024}')
     log "Диск: свободно ${FREE_GB} ГБ. Оперативка: ${RAM_GB} ГБ. Видеопамять: ${VRAM_GB:-0} ГБ."
-    echo "  Квант ${DS_QUANT}: IQ2_XS — 155 ГБ, IQ2_XXS — 138 ГБ, IQ1_M — 121 ГБ; плюс Engram 111 ГБ на диске."
-    echo "  Пока идёт перевод в раскладку llama.cpp, временно нужно ещё столько же места, сколько весит квант."
-    echo "  Чтобы модель не читалась с диска на каждом слове, оперативка + видеопамять должны быть больше веса кванта."
+    echo "  Модели: Архитектор ${ARCHITECT_REPO:-(свой файл)} ${ARCHITECT_FILE:-}; Агент ${AGENT_REPO:-(нет)} ${AGENT_FILE:-}"
+    echo "  Чтобы модель не читалась с диска на каждом слове, видеопамять (+ оперативка для MoE) должна быть больше веса моделей."
     is_done net || step_net
     is_done apt || step_apt
     is_done app || step_app
-    DS_PID=""
+    DL_PID=""
     if [ "${LLM_ENGINE:-llama}" != "llama" ]; then
-      warn "LLM_ENGINE=${LLM_ENGINE}: модель и llama.cpp не ставлю, студия будет ходить на ${LLM_URL}"
-    elif [ ! -f "$LLM_DIR/current.env" ]; then
-      log "Параллельно качаю модель (лог: logs/model_download.log)"
-      ds_download > "$ROOT/logs/model_download.log" 2>&1 &
-      DS_PID=$!
+      warn "LLM_ENGINE=${LLM_ENGINE}: llama.cpp и Архитектора не ставлю, студия будет ходить на ${LLM_URL}"
     fi
-    if [ "${LLM_ENGINE:-llama}" = "llama" ]; then is_done llama || step_llama; fi
+    if [ ! -f "$LLM_DIR/current.env" ]; then
+      log "Параллельно качаю модели (лог: logs/model_download.log)"
+      models_download > "$ROOT/logs/model_download.log" 2>&1 &
+      DL_PID=$!
+    fi
+    if [ "${LLM_ENGINE:-llama}" = "llama" ] || [ "${AGENT_ENGINE:-llama}" = "llama" ]; then is_done llama || step_llama; fi
     is_done cloudflared || step_cloudflared
     is_done admin || step_admin
     is_done sandbox || step_sandbox
-    if [ -n "$DS_PID" ]; then
-      log "Жду окончания загрузки модели (250+ ГБ, это долго): tail -f logs/model_download.log"
-      if wait "$DS_PID"; then ok "Модель готова"; else warn "Модель не подготовилась — смотри logs/model_download.log, потом ./install.sh models"; fi
+    if [ -n "$DL_PID" ]; then
+      log "Жду окончания загрузки моделей: tail -f logs/model_download.log"
+      if wait "$DL_PID"; then ok "Модели готовы"; else warn "Модели не скачались — смотри logs/model_download.log, потом ./install.sh models"; fi
     fi
     step_start
     echo
     ok "Установка завершена."
     echo "  Статус сервисов:   ./ctl.sh status"
-    echo "  Логи:              ./ctl.sh tail -f llm   (или app / tunnel)"
-    echo "  Модель грузится в память долго. Готова, когда отвечает: curl -s http://127.0.0.1:8081/health"
+    echo "  Логи:              ./ctl.sh tail -f llm   (Агент: llm_agent, ещё app / tunnel)"
+    echo "  Модели грузятся в память не сразу. Готовы, когда отвечают: curl -s http://127.0.0.1:8081/health и :8082/health"
     echo "  Интерфейс с компа: ssh -L 8000:localhost:8000 ... и открыть http://localhost:8000"
     ;;
   *)

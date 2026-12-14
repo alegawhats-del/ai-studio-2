@@ -1,6 +1,6 @@
 """Справедливое распределение мощности между пользователями.
 
-Текстовая модель обслуживает столько запросов одновременно, сколько у неё мест (QWEN_PARALLEL),
+Текстовая модель обслуживает столько запросов одновременно, сколько у неё мест (ARCHITECT_PARALLEL),
 видеокарта для фото и видео — одну задачу за раз. Когда желающих больше, очередь идёт не по принципу
 «кто первый отправил», а по кругу между пользователями: следующим берётся тот, у кого сейчас меньше всего
 работающих задач и кто дольше всех ждал. Один человек не может занять всё, отправив десять задач подряд.
@@ -74,5 +74,13 @@ class FairGate:
                 "users_waiting": len({w["user"] for w in self.waiting})}
 
 
-text = FairGate(int(os.environ.get("QWEN_PARALLEL", "3") or 3))
+text = FairGate(int(os.environ.get("ARCHITECT_PARALLEL") or os.environ.get("QWEN_PARALLEL", "3") or 3))
 media = FairGate(int(os.environ.get("COMFY_PARALLEL", "1") or 1))
+# вторая модель (Агент) — отдельный сервер со своими местами: не ждёт, пока Архитектор думает
+agent = FairGate(int(os.environ.get("AGENT_PARALLEL", "") or os.environ.get("QWEN_PARALLEL", "3") or 3))
+
+
+def gate(role_name: str) -> FairGate:
+    """Очередь к модели роли. Если Агент — та же модель, что Архитектор, очередь общая."""
+    from . import llm
+    return agent if (role_name == "agent" and llm.SPLIT) else text

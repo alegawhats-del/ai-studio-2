@@ -142,7 +142,8 @@ async def models(request: Request):
         _auth(request)
     except _Fail as f:
         return f.resp
-    return {"object": "list", "data": [{"id": llm.LLM_MODEL, "object": "model", "created": 0, "owned_by": "ai-studio"}]}
+    names = [llm.LLM_MODEL] + ([llm.role("agent").model] if llm.SPLIT and llm.role("agent").model != llm.LLM_MODEL else [])
+    return {"object": "list", "data": [{"id": n, "object": "model", "created": 0, "owned_by": "ai-studio"} for n in names]}
 
 
 @router.post("/v1/chat/completions")
@@ -158,14 +159,17 @@ async def chat_completions(request: Request):
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list) or not body["messages"]:
         return _err(400, "Нужно поле messages: список сообщений")
     payload = {k: v for k, v in body.items() if k in ALLOWED}
-    payload["model"] = llm.LLM_MODEL
+    # model: имя модели Агента или слово agent — запрос идёт лёгкой модели; иначе — Архитектору
+    want = str(body.get("model") or "").strip().lower()
+    rl = llm.role("agent" if llm.SPLIT and want in ("agent", llm.role("agent").model.lower()) else "architect")
+    payload["model"] = rl.model
     payload["n"] = 1
     mt = payload.pop("max_completion_tokens", None) or payload.get("max_tokens") or MAX_TOKENS
     payload["max_tokens"] = max(1, min(int(mt), MAX_TOKENS))
     # размышления по умолчанию выключены: внешним программам нужен сразу ответ
     if "reasoning_effort" not in body:
         payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
-        if llm.LLM_ENGINE != "llama":
+        if rl.engine != "llama":
             payload["reasoning_effort"] = "none"
     stream = bool(payload.get("stream"))
     if stream:
@@ -173,11 +177,12 @@ async def chat_completions(request: Request):
     kid, uid = key["id"], key["user_id"]
     held = f"api:{kid}:{uuid.uuid4().hex[:8]}"
     _active[kid] += 1
+    gate = sched.gate(rl.name)
     try:
-        await asyncio.wait_for(sched.text.acquire(uid, held), timeout=300)
+        await asyncio.wait_for(gate.acquire(uid, held), timeout=300)
     except asyncio.TimeoutError:
         _active[kid] -= 1
-        sched.text.cancel(held)
+        gate.cancel(held)
         _usage(kid, err=1)
         return _err(503, "Модель занята, очередь не дошла за 5 минут. Повтори позже.", "server_error", "busy")
     except BaseException:
@@ -186,18 +191,18 @@ async def chat_completions(request: Request):
 
     def done():
         _active[kid] = max(0, _active[kid] - 1)
-        sched.text.release(held)
+        gate.release(held)
 
     timeout = httpx.Timeout(connect=10, read=600, write=60, pool=10)
     if not stream:
         try:
             async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.post(f"{llm.LLM_URL}/v1/chat/completions", json=payload)
+                r = await c.post(f"{rl.url}/v1/chat/completions", json=payload)
             data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"error": {"message": r.text[:500]}}
             u = data.get("usage") or {}
             _usage(kid, u.get("prompt_tokens", 0), u.get("completion_tokens", 0), 0 if r.status_code < 400 else 1)
             if isinstance(data, dict) and "model" in data:
-                data["model"] = llm.LLM_MODEL
+                data["model"] = rl.model
             return JSONResponse(data, status_code=r.status_code)
         except httpx.HTTPError as e:
             _usage(kid, err=1)
@@ -210,7 +215,7 @@ async def chat_completions(request: Request):
         err = 0
         try:
             async with httpx.AsyncClient(timeout=timeout) as c:
-                async with c.stream("POST", f"{llm.LLM_URL}/v1/chat/completions", json=payload) as r:
+                async with c.stream("POST", f"{rl.url}/v1/chat/completions", json=payload) as r:
                     if r.status_code >= 400:
                         err = 1
                         txt = (await r.aread()).decode("utf-8", "replace")[:500]

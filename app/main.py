@@ -313,6 +313,9 @@ async def status(u=Depends(current_user)):
         "gpu_profile": gpu.current(),
         "text_only": llm.TEXT_ONLY,
         "engine": llm.LLM_ENGINE,
+        "split": llm.SPLIT,
+        "roles": {k: llm.role(k).title for k in llm.ROLES} if llm.SPLIT else {},
+        "agent_ok": (await llm.health("agent")) if llm.SPLIT else llm_ok,
     }
 
 
@@ -435,14 +438,31 @@ async def delete_chat(chat_id: int, u=Depends(current_user)):
 class ProjectIn(BaseModel):
     name: str
     instructions: str = ""
+    repo: str = ""
 
 
 class ProjectPatch(BaseModel):
     name: str | None = None
     instructions: str | None = None
     notes: str | None = None
+    memory: str | None = None
+    repo: str | None = None
     always_allow: bool | None = None
     plan: list | None = None
+
+
+def _clean_repo(repo: str, u) -> str:
+    """Репозиторий проекта: владелец/название из тех, к которым пользователь дал доступ. Пусто — без репозитория."""
+    repo = (repo or "").strip()
+    if not repo:
+        return ""
+    m = tools.REPO_RE.match(repo)
+    if not m:
+        raise HTTPException(400, "Репозиторий укажи как владелец/название")
+    full = f"{m.group(1)}/{m.group(2)}"
+    if full.lower() not in tools.gh_access(u):
+        raise HTTPException(400, f"К {full} нет доступа. Разреши его в Настройки → GitHub.")
+    return full
 
 
 def _own_project(pid: int, u):
@@ -457,6 +477,7 @@ def _project_public(p):
     files = tools.list_files(d)
     return {
         "id": p["id"], "name": p["name"], "instructions": p["instructions"], "notes": p["notes"], "plan": p["plan"],
+        "memory": p.get("memory") or "", "memory_limit": tools.PROJECT_MEMORY_LIMIT, "repo": p.get("repo") or "",
         "always_allow": bool(p["always_allow"]), "saved_at": p["saved_at"], "updated": p["updated"],
         "files": len(files), "size": sum(f["size"] for f in files),
         "chats": db.q("SELECT id,title,updated FROM chats WHERE project_id=? ORDER BY updated DESC", (p["id"],)),
@@ -496,7 +517,10 @@ async def new_project(data: ProjectIn, u=Depends(current_user)):
     name = data.name.strip()
     if not name:
         raise HTTPException(400, "Назови проект")
+    repo = _clean_repo(data.repo, u)
     pid = db.create_project(u["id"], name, data.instructions.strip())
+    if repo:
+        db.update_project(pid, repo=repo)
     return _project_public(db.get_project(pid))
 
 
@@ -515,6 +539,10 @@ async def patch_project(pid: int, data: ProjectPatch, u=Depends(current_user)):
         f["instructions"] = data.instructions[:8000]
     if data.notes is not None:
         f["notes"] = data.notes[:12000]
+    if data.memory is not None:
+        f["memory"] = data.memory[:tools.PROJECT_MEMORY_LIMIT]
+    if data.repo is not None:
+        f["repo"] = _clean_repo(data.repo, u)
     if data.always_allow is not None:
         f["always_allow"] = 1 if data.always_allow else 0
     if data.plan is not None:
@@ -642,10 +670,12 @@ async def chat_zip(chat_id: int, u=Depends(current_user)):
 
 
 @app.get("/api/chats/{chat_id}/messages")
-async def messages(chat_id: int, u=Depends(current_user)):
+async def messages(chat_id: int, limit: int = 0, before: int = 0, u=Depends(current_user)):
+    """Без limit — вся история (как раньше). С limit — последние limit сообщений до before: длинный чат грузится порциями."""
     _own_chat(chat_id, u)
     out = []
-    for m in db.list_messages(chat_id):
+    rows = db.list_messages_page(chat_id, max(1, min(limit, 500)), before) if limit else db.list_messages(chat_id)
+    for m in rows:
         if m["mode"] == "text" and m["status"] == "running" and not agent.is_active(m["id"]):
             db.update_message(m["id"], status="done")
             m["status"] = "done"
@@ -847,6 +877,8 @@ def _clean_options(mode: str, options: dict) -> dict:
             out["style"] = o["style"]
         if o.get("think") in ("fast", "deep"):
             out["think"] = o["think"]
+        if o.get("route") in ("architect", "agent") and llm.SPLIT:
+            out["route"] = o["route"]   # иначе «авто»: Архитектор планирует и проверяет, Агент делает
         return out
     out = {}
     if o.get("aspect") in ("auto", "9:16", "16:9", "1:1", "4:5", "3:4"):
@@ -1328,17 +1360,18 @@ async def put_user_rules(uid: int, data: RulesIn, a=Depends(owner_user)):
 
 class AccessIn(BaseModel):
     on: bool
+    auto: bool = False
 
 
 @app.get("/api/admin/server-access")
 async def get_server_access(a=Depends(owner_user)):
-    return {"on": tools.server_access_on()}
+    return {"on": tools.server_access_on(), "auto": tools.server_access_auto()}
 
 
 @app.put("/api/admin/server-access")
 async def put_server_access(data: AccessIn, a=Depends(owner_user)):
-    db.set_setting(tools.SERVER_ACCESS_KEY, "1" if data.on else "0")
-    return {"on": data.on}
+    db.set_setting(tools.SERVER_ACCESS_KEY, ("auto" if data.auto else "1") if data.on else "0")
+    return {"on": data.on, "auto": data.on and data.auto}
 
 
 @app.get("/api/admin/backup")
@@ -1612,6 +1645,60 @@ async def admin_set_gpu_profile(data: ProfileIn, a=Depends(owner_user)):
 class CtxIn(BaseModel):
     ctx: int
     force: bool = False
+
+
+REASONING_TEXT = {
+    "auto": "Своё мышление модели, если сервер его отдаёт; если нет — студия сама просит рассуждать в <think> (один проход). «Глубоко» — отдельный проход Архитектора.",
+    "native": "Только встроенное мышление модели. Модель без него отвечает сразу.",
+    "tags": "Всегда просить модель сначала подумать в <think>…</think>, потом ответить. Один запрос, рассуждение свёрнуто над ответом.",
+    "twopass": "Каждый ответ в два прохода: скрытый разбор Архитектором, потом ответ с опорой на него. Надёжнее всего, но вдвое дольше.",
+    "off": "Без размышлений: быстрее всего, слабее на сложных задачах.",
+}
+
+
+async def _role_info(name: str) -> dict:
+    rl = llm.role(name)
+    ok = await llm.health(name)
+    live = await llm.live_ctx(name) if ok else 0
+    return dict(rl.public(), ok=ok, ctx=await llm.ctx_size(name) if ok else 0, live=live, cap=llm.ctx_cap(name),
+                cap_options=[] if rl.managed else [v for v in llm.CTX_CAP_OPTIONS if not live or v <= live],
+                native=llm.native_reasoning(name))
+
+
+@app.get("/api/admin/models")
+async def admin_models(a=Depends(owner_user)):
+    names = ["architect", "agent"] if llm.SPLIT else ["architect"]
+    return {"split": llm.SPLIT, "roles": [await _role_info(n) for n in names],
+            "reasoning": {"mode": llm.reasoning_mode(), "modes": [{"id": k, "text": v} for k, v in REASONING_TEXT.items()]}}
+
+
+@app.put("/api/admin/models/{name}/ctx")
+async def admin_role_ctx(name: str, data: CtxIn, a=Depends(owner_user)):
+    if name not in llm.ROLES:
+        raise HTTPException(404, "Нет такой роли")
+    if llm.role(name).managed:
+        raise HTTPException(400, "Этой моделью студия управляет сама: размер меняется в блоке «Размер контекста» ниже, с перезапуском модели.")
+    if data.ctx and data.ctx not in llm.CTX_CAP_OPTIONS:
+        raise HTTPException(400, "Нет такого размера")
+    live = await llm.live_ctx(name)
+    if data.ctx and live and data.ctx > live:
+        raise HTTPException(400, f"Сервер модели запущен с окном {live // 1024}k: больше не выбрать. Увеличь его в настройках сервера (docker-compose, Ollama) и перезапусти.")
+    db.set_setting(f"ctx_cap_{llm.role(name).name}", str(data.ctx or 0))
+    llm.reset_ctx_cache(llm.role(name).name)
+    return await admin_models(a)
+
+
+class ReasoningIn(BaseModel):
+    mode: str
+
+
+@app.put("/api/admin/reasoning")
+async def admin_reasoning(data: ReasoningIn, a=Depends(owner_user)):
+    if data.mode not in llm.REASONING_MODES:
+        raise HTTPException(400, "Нет такого режима")
+    db.set_setting("reasoning_mode", data.mode)
+    llm.reset_reasoning_state()  # автоопределение начинается заново
+    return await admin_models(a)
 
 
 @app.get("/api/admin/context")

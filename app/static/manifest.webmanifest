@@ -1,11 +1,11 @@
 {
- "name": "AutoPrime AI",
- "short_name": "AutoPrime AI",
+ "name": "AI Studio",
+ "short_name": "AI Studio",
  "start_url": "/",
  "scope": "/",
  "display": "standalone",
- "background_color": "#0C1322",
- "theme_color": "#0C1322",
+ "background_color": "#08090C",
+ "theme_color": "#08090C",
  "icons": [
   {
    "src": "/static/icon-192.png",

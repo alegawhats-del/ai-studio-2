@@ -3,16 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0C1322">
+<meta name="theme-color" content="#08090C">
 <script>try { if (localStorage.getItem("ap_theme") === "light") document.documentElement.dataset.theme = "light"; } catch (_) {}</script>
-<title>AutoPrime AI</title>
+<title>AI Studio</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%230C1322'/><path d='M6 21 L20 9 L26 9 L12 21 Z' fill='%23E6C48F'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%2308090C'/><circle cx='12' cy='16' r='5' fill='%23A78BFA'/><circle cx='21' cy='16' r='5' fill='%23C6F24E' fill-opacity='.9'/></svg>">
 <link rel="preload" href="/static/fonts/onest-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/vendor/hljs.css?v=__V__">
 <link rel="stylesheet" href="/static/style.css?v=__V__">
+<link rel="stylesheet" href="/static/workstation.css?v=__V__">
 </head>
 <body data-mode="text">
 
@@ -21,9 +22,10 @@
   <div class="login-art" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="login-inner">
     <div class="login-copy">
-      <div class="wordmark"><span class="brand-name">AutoPrime</span><em>AI</em></div>
-      <h1>Тексты, фото и&nbsp;видео для&nbsp;работы с&nbsp;клиентами</h1>
-      <p>Собственный сервер команды. Запросы и файлы не уходят сторонним сервисам.</p>
+      <div class="wordmark"><span class="logo" aria-hidden="true"><i></i><i></i></span><span class="brand-name">AI&nbsp;Studio</span><em>local</em></div>
+      <h1>Две модели. Один&nbsp;сервер. Ноль&nbsp;утечек.</h1>
+      <p>Архитектор думает и&nbsp;планирует, Агент пишет код и&nbsp;работает с&nbsp;файлами, GitHub и&nbsp;сервером. Всё на&nbsp;твоём железе.</p>
+      <div class="login-roles"><span class="r-arch">Архитектор</span><span class="r-sep"></span><span class="r-agent">Агент</span></div>
     </div>
     <form id="loginForm" class="login-form" autocomplete="on">
       <label>Логин
@@ -45,7 +47,7 @@
 <div id="app" class="app" hidden>
   <aside id="sidebar" class="sidebar">
     <div class="side-head">
-      <div class="wordmark sm"><span class="brand-name">AutoPrime</span><em>AI</em></div>
+      <div class="wordmark sm"><span class="logo" aria-hidden="true"><i></i><i></i></span><span class="brand-name">AI&nbsp;Studio</span></div>
       <button id="sideClose" class="icon-btn only-mobile" aria-label="Закрыть меню" data-icon="x"></button>
     </div>
     <button id="newChat" class="btn btn-new"><span data-icon="plus"></span>Новый чат</button>
@@ -81,7 +83,7 @@
     <section id="scroller" class="scroller">
       <div id="thread" class="thread">
         <div id="empty" class="empty">
-          <h1 id="hello">Что сделаем?</h1>
+          <h1 id="hello">Что строим?</h1>
           <div class="starters" id="starters"></div>
         </div>
       </div>

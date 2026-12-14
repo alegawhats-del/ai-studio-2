@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Общие функции: загрузка config.env без выполнения кода, настройки сети.
+# Студия: две GGUF-модели — Архитектор (llm-models/architect) и Агент (llm-models/agent).
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WS="$(dirname "$ROOT")"
@@ -28,6 +29,9 @@ load_config() {
   _load_env_file "$ROOT/config.env"
   _load_env_file "$ROOT/.netenv"
   _load_env_file "$LLM_DIR/current.env"
+  # внутренние имена, которые читает приложение
+  export QWEN_CTX="${ARCHITECT_CTX:-${QWEN_CTX:-131072}}"
+  export QWEN_PARALLEL="${ARCHITECT_PARALLEL:-${QWEN_PARALLEL:-2}}"
   [ -n "${HF_TOKEN:-}" ] && export HF_TOKEN
   [ -n "${HF_ENDPOINT:-}" ] && export HF_ENDPOINT
   [ -n "${PIP_INDEX_URL:-}" ] && export PIP_INDEX_URL

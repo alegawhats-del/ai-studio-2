@@ -228,7 +228,7 @@ async function showApp() {
   $("#meName").textContent = state.me.username;
   $("#meAvatar").textContent = state.me.username.slice(0, 2);
   $("#adminBtn").hidden = !state.me.is_admin;
-  $("#hello").textContent = `Что сделаем, ${state.me.username}?`;
+  $("#hello").textContent = `Что строим, ${state.me.username}?`;
   renderStarters();
   setMode(tabGet("ap_mode") || "text", true);
   await Promise.all([loadChats(), loadProjects()]);
@@ -254,10 +254,20 @@ addEventListener("popstate", () => {
 
 async function refreshStatus() {
   try {
+    const first = !state.status || state.status.text_only === undefined;
     const s = (state.status = await api("/api/status"));
+    if (first && !s.text_only) renderStarters();
+    document.body.classList.toggle("split", !!s.split);
     const svc = $("#svc");
     svc.innerHTML = "";
-    for (const k of s.text_only ? ["text"] : ["text", "image", "video"]) {
+    if (s.split) {
+      // две модели: показываем обе роли отдельно
+      for (const [k, ok] of [["architect", s.text], ["agent", s.agent_ok]]) {
+        const sp = el("span", ok ? "on" : "", s.roles[k]);
+        sp.title = ok ? "Работает" : "Недоступно";
+        svc.appendChild(sp);
+      }
+    } else for (const k of s.text_only ? ["text"] : ["text", "image", "video"]) {
       const sp = el("span", s[k] ? "on" : "", MODE[k].label);
       sp.title = s[k] ? "Работает" : "Недоступно";
       svc.appendChild(sp);
@@ -279,6 +289,7 @@ async function refreshStatus() {
 }
 
 /* ============ контекст модели ============ */
+function fmtCtx(n) { return n >= 1048576 ? n / 1048576 + "M" : Math.round(n / 1024) + "k"; }
 function fmtK(n) { return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(".0", "") + "k" : String(n); }
 function setUsage(u) { state.usage = u || null; state.liveChars = 0; renderCtx(); }
 let ctxRaf = 0;
@@ -617,7 +628,7 @@ async function openProject(pid) {
   closeSidebar();
   openSheet([
     { id: "over", label: "Проект", render: (b) => renderProjectOverview(b, p, reload) },
-    { id: "instr", label: "Инструкции и заметки", render: (b) => renderProjectTexts(b, p) },
+    { id: "instr", label: "Инструкции и память", render: (b) => renderProjectTexts(b, p) },
   ]);
 }
 function renderProjectOverview(body, p, reload) {
@@ -626,6 +637,30 @@ function renderProjectOverview(body, p, reload) {
   const name = el("input", "field"); name.value = p.name;
   name.onchange = async () => { try { await api(`/api/projects/${p.id}`, { method: "PATCH", json: { name: name.value } }); p.name = name.value; loadProjects(); } catch (e) { toast(e.message, true); } };
   f.appendChild(field("Название", name));
+
+  // репозиторий проекта: модель работает только с ним (границы проекта)
+  const repoBox = el("div");
+  const drawRepo = async () => {
+    if (ghAllowed === null) { try { ghAllowed = await api("/api/me/github/allowed"); } catch (_) { ghAllowed = []; } }
+    repoBox.innerHTML = "";
+    if (!ghAllowed.length && !p.repo) {
+      repoBox.appendChild(field("Репозиторий GitHub", el("p", "help", "Нет разрешённых репозиториев. Добавь токен и репозитории в Настройки → GitHub.")));
+      return;
+    }
+    const opts = [["", "Без репозитория"]];
+    for (const r of ghAllowed) opts.push([r.repo, r.repo, { hint: r.access === "write" ? "чтение и запись" : "только чтение" }]);
+    if (p.repo && !ghAllowed.some((r) => r.repo === p.repo)) opts.push([p.repo, p.repo, { hint: "нет доступа", disabled: true }]);
+    const dd = dropdown({
+      value: p.repo || "", options: opts, title: "Репозиторий проекта", cls: "field dd-field",
+      onChange: async (v, old) => {
+        try { const r = await api(`/api/projects/${p.id}`, { method: "PATCH", json: { repo: v } }); p.repo = r.repo; loadProjects(); toast(v ? `Проект привязан к ${v}` : "Репозиторий отвязан"); }
+        catch (e) { dd.value = old; toast(e.message, true); }
+      },
+    });
+    repoBox.appendChild(field("Репозиторий GitHub", dd, "Модель склонирует его в папку проекта и будет работать только с ним: другие репозитории в этом проекте недоступны."));
+  };
+  drawRepo();
+  f.appendChild(repoBox);
 
   f.appendChild(el("h3", "form-h", "Файлы проекта"));
   const fh = el("p", "help");
@@ -683,12 +718,19 @@ function renderProjectTexts(body, p) {
   const ins = el("textarea", "field"); ins.rows = 6; ins.value = p.instructions;
   ins.placeholder = "Например: пишем на Python 3.11, интерфейс на русском, данные храним в SQLite. Код с комментариями.";
   f.appendChild(field("Инструкции проекта", ins, "Модель видит их в каждом чате этого проекта."));
+  const mem = el("textarea", "field"); mem.rows = 8; mem.value = p.memory || ""; mem.maxLength = p.memory_limit || 10000;
+  mem.placeholder = "- Бэкенд на FastAPI, база PostgreSQL\n- Деплой через docker compose на сервер X\n- Решили не использовать Redis";
+  const memCnt = el("p", "help");
+  const memUpd = () => { memCnt.textContent = `${mem.value.length} из ${p.memory_limit || 10000} символов.`; };
+  mem.oninput = memUpd; memUpd();
+  f.appendChild(field("Память проекта", mem, "Факты и решения, общие для всех чатов проекта. Модель дописывает сюда сама, когда что-то решено, и видит это в каждом чате проекта."));
+  f.appendChild(memCnt);
   const notes = el("textarea", "field"); notes.rows = 8; notes.value = p.notes;
   notes.placeholder = "Здесь модель сама ведёт заметки: как устроена программа, какие решения приняты, что осталось сделать.";
   f.appendChild(field("Заметки проекта", notes, "Модель дописывает сюда сама, ты можешь поправить."));
   const save = el("button", "btn btn-accent", "Сохранить");
   save.onclick = async () => {
-    try { const r = await api(`/api/projects/${p.id}`, { method: "PATCH", json: { instructions: ins.value, notes: notes.value } }); p.instructions = r.instructions; p.notes = r.notes; toast("Сохранено"); } catch (e) { toast(e.message, true); }
+    try { const r = await api(`/api/projects/${p.id}`, { method: "PATCH", json: { instructions: ins.value, notes: notes.value, memory: mem.value } }); p.instructions = r.instructions; p.notes = r.notes; p.memory = r.memory; toast("Сохранено"); } catch (e) { toast(e.message, true); }
   };
   const r = el("div", "row"); r.appendChild(save); f.appendChild(r);
   body.appendChild(f);
@@ -828,7 +870,7 @@ async function pollChats() {
 }
 function updateTabTitle() {
   const n = state.chats.filter((c) => ["unread", "awaiting"].includes(chatState(c))).length;
-  document.title = (n ? `(${n}) ` : "") + "AutoPrime AI";
+  document.title = (n ? `(${n}) ` : "") + "AI Studio";
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollChats(); });
 
@@ -840,7 +882,7 @@ function enterProject(pid, fromUrl) {
   const p = curProject();
   const inside = state.chats.find((c) => c.id === state.chatId && (c.project_id || null) === pid);
   if (!inside) newChat(fromUrl); else { renderChats(); syncUrl(!fromUrl); }
-  $("#hello").textContent = p ? `Проект «${p.name}»` : `Что сделаем, ${state.me.username}?`;
+  $("#hello").textContent = p ? `Проект «${p.name}»` : `Что строим, ${state.me.username}?`;
   updateHint();
 }
 function chatItem(c) {
@@ -960,7 +1002,7 @@ function renameInline(item, c) {
 $("#chatSearch").oninput = renderChats;
 
 function stopPollers() { state.pollers.forEach((t) => clearInterval(t)); state.pollers.clear(); }
-function clearThread() { $$(".msg", $("#thread")).forEach((n) => n.remove()); }
+function clearThread() { $$(".msg", $("#thread")).forEach((n) => n.remove()); const o = $("#older"); if (o) o.remove(); olderBefore = 0; }
 
 function detachLive() {
   // уходим из чата: отключаемся от потока, а ответ продолжает считаться на сервере
@@ -1005,10 +1047,11 @@ async function openChat(id, fromUrl) {
   clearThread();
   $("#empty").hidden = true;
   let msgs = [];
-  try { msgs = await api(`/api/chats/${id}/messages`); } catch (e) { toast(e.message, true); }
+  try { msgs = await api(`/api/chats/${id}/messages?limit=${PAGE}`); } catch (e) { toast(e.message, true); }
   if (state.chatId !== id) return;
   setUsage(usageFrom(msgs));
   $("#empty").hidden = msgs.length > 0;
+  setOlder(msgs.length >= PAGE ? msgs[0].id : 0);
   for (const m of msgs) {
     appendMessage(m, false);
     if (m.role === "assistant" && m.mode !== "text" && ["queued", "running"].includes(m.status)) poll(m.id);
@@ -1026,6 +1069,42 @@ async function openChat(id, fromUrl) {
   if (live && !state.busy) attachLive(live.id);
 }
 $("#newChat").onclick = () => { newChat(); closeSidebar(); };
+
+/* длинный чат: в браузере держим только последние сообщения, ранние подгружаются порциями по кнопке или при прокрутке вверх */
+const PAGE = 40;
+let olderBefore = 0, olderBusy = false, olderObs = null;
+function setOlder(before) {
+  olderBefore = before;
+  let b = $("#older");
+  if (!before) { if (b) b.remove(); return; }
+  if (!b) {
+    b = el("button", "older", "Показать ранние сообщения");
+    b.id = "older"; b.type = "button";
+    b.onclick = loadOlder;
+    $("#thread").prepend(b);
+    if ("IntersectionObserver" in window) {
+      olderObs = olderObs || new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadOlder(); }, { root: scroller, rootMargin: "400px 0px 0px 0px" });
+      olderObs.observe(b);
+    }
+  }
+}
+async function loadOlder() {
+  if (!olderBefore || olderBusy) return;
+  olderBusy = true;
+  const id = state.chatId, before = olderBefore;
+  let msgs = [];
+  try { msgs = await api(`/api/chats/${id}/messages?limit=${PAGE}&before=${before}`); } catch (e) { toast(e.message, true); }
+  olderBusy = false;
+  if (state.chatId !== id || olderBefore !== before) return;
+  const anchor = $(".msg", $("#thread"));
+  const h0 = scroller.scrollHeight, t0 = scroller.scrollTop;
+  const frag = document.createDocumentFragment();
+  for (const m of msgs) frag.appendChild(m.role === "user" ? renderUser(m) : renderAssistant(m));
+  $("#thread").insertBefore(frag, anchor || null);
+  scroller.scrollTop = t0 + (scroller.scrollHeight - h0);  // держим взгляд на том же месте
+  setOlder(msgs.length >= PAGE ? msgs[0].id : 0);
+  const b = $("#older"); if (b) $("#thread").prepend(b);
+}
 
 /* ============ прокрутка ============ */
 const scroller = $("#scroller");
@@ -1275,6 +1354,7 @@ function fillAssistant(wrap, m, live = false) {
 }
 
 function reasoningLabel(p, live) {
+  if (p.label) return live && !p.ms ? p.label : `${p.label}, ${Math.max(1, Math.round((p.ms || 1000) / 1000))} с`;
   if (p.deep) return live && !p.ms ? "Глубокий разбор задачи" : `Глубокий разбор, ${Math.max(1, Math.round((p.ms || 1000) / 1000))} с`;
   if (live && !p.ms) return "Думает";
   const s = Math.max(1, Math.round((p.ms || 1000) / 1000));
@@ -1286,7 +1366,7 @@ function stepLabel(p) {
   const a = p.args || {}, run = p.status === "running" || p.status === "queued";
   const b = (s) => `<b>${esc(s || "")}</b>`;
   switch (p.name) {
-    case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : "Запомнил: ") + b(a.text);
+    case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : a.scope === "project" ? "Запомнил в память проекта: " : "Запомнил: ") + b(a.text);
     case "web_search": return (run ? "Ищу в интернете: " : "Искал: ") + b(a.query);
     case "fetch_url": return (run ? "Открываю " : "Прочитал ") + b(hostOf(a.url || ""));
     case "list_files": return run ? "Смотрю файлы" : "Посмотрел файлы";
@@ -1314,7 +1394,7 @@ function stepLabel(p) {
 
 function renderPart(p, i, m, live) {
   if (p.type === "reasoning") {
-    const d = el("details", "part think" + (live && !p.ms ? " live" : ""));
+    const d = el("details", "part think" + (live && !p.ms ? " live" : "") + (p.role ? " role-" + p.role : ""));
     d.open = !!(live && !p.ms);
     const s = el("summary");
     s.innerHTML = (live && !p.ms ? '<span class="pulse"></span>' : icon("chev", "ico chev")) + `<span class="lbl">${reasoningLabel(p, live)}</span>`;
@@ -1328,7 +1408,7 @@ function renderPart(p, i, m, live) {
     return n;
   }
   if (p.type === "text") {
-    const md = el("div", "part md" + (live ? " caret" : ""));
+    const md = el("div", "part md" + (live ? " caret" : "") + (p.role ? " role-" + p.role : ""));
     renderMarkdown(md, splitThink(p.text).text);
     return md;
   }
@@ -1481,24 +1561,31 @@ function setBusy(b) {
 
 async function consumeStream(resp, ctx = {}) {
   const reader = resp.body.getReader(), dec = new TextDecoder();
-  let buf = "", wrap = null, msg = null, raf = 0;
+  let buf = "", wrap = null, msg = null, raf = 0, lastMd = 0;
   const dirty = new Set();
+  const THINK_TAIL = 40000;
   const body = () => $(".body", wrap);
   const partEl = (i) => body().children[i];
   const draw = () => {
     raf = 0;
-    for (const i of dirty) {
+    const now = performance.now();
+    for (const i of [...dirty]) {
       const p = msg.parts[i], node = partEl(i);
-      if (!node) continue;
-      if (p.type === "text") { renderMarkdown(node, splitThink(p.text).text); node.classList.add("caret"); }
-      else if (p.type === "reasoning") {
+      if (!node) { dirty.delete(i); continue; }
+      if (p.type === "text") {
+        // длинный ответ: разбор markdown целиком на каждом кадре грузит вкладку, поэтому не чаще 5 раз в секунду
+        if (p.text.length > 12000 && now - lastMd < 200) continue;
+        lastMd = now;
+        renderMarkdown(node, splitThink(p.text).text); node.classList.add("caret");
+      } else if (p.type === "reasoning") {
         const b = $(".think-body", node);
         const stick = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
-        b.textContent = p.text;
+        b.textContent = p.text.length > THINK_TAIL ? "…" + p.text.slice(-THINK_TAIL) : p.text;
         if (stick) b.scrollTop = b.scrollHeight;
       }
+      dirty.delete(i);
     }
-    dirty.clear();
+    if (dirty.size && !raf) raf = requestAnimationFrame(draw);
     scrollBottom();
   };
   const setPart = (i, p) => {
@@ -1898,12 +1985,20 @@ function dropdown({ value = "", options, title = "", cls = "chip", onChange, lab
 
 /* «Ответ»: стиль и мышление в одном меню */
 const TUNE = {
+  route: ["Модель", [["", "Авто: план → работа → проверка"], ["architect", "Только Архитектор"], ["agent", "Только Агент"]]],
   style: ["Стиль", [["", "Обычный"], ["brief", "Коротко"], ["detailed", "Подробно"], ["formal", "Деловой"], ["friendly", "Дружелюбный"]]],
   think: ["Мышление", [["", "Обычное"], ["fast", "Быстро"], ["deep", "Глубокое"]]],
 };
+function tuneKeys() { return state.status && state.status.split ? ["route", "style", "think"] : ["style", "think"]; }
 function tuneSummary() {
   const out = [];
-  for (const k of ["style", "think"]) { const v = state.opts[k]; if (v) out.push(k === "think" ? (v === "deep" ? "Глубоко" : "Быстро") : TUNE[k][1].find((x) => x[0] === v)[1]); }
+  for (const k of tuneKeys()) {
+    const v = state.opts[k];
+    if (!v) continue;
+    if (k === "think") out.push(v === "deep" ? "Глубоко" : "Быстро");
+    else if (k === "route") out.push(v === "architect" ? "Архитектор" : "Агент");
+    else { const o = TUNE[k][1].find((x) => x[0] === v); if (o) out.push(o[1]); }
+  }
   return out.join(" · ");
 }
 function closeTune() { if (openPop && openPop.pop.id === "tunePop") closePop(); }
@@ -1912,13 +2007,13 @@ function tuneChip() {
   b.type = "button";
   const sum = tuneSummary();
   b.innerHTML = icon("sliders") + `<span>${sum || "Ответ"}</span>`;
-  b.title = "Стиль ответа и глубина мышления";
+  b.title = state.status && state.status.split ? "Модель, стиль ответа и глубина мышления" : "Стиль ответа и глубина мышления";
   b.setAttribute("aria-pressed", !!sum);
   b.setAttribute("aria-haspopup", "dialog");
   b.onclick = () => {
     if (openPop && openPop.anchor === b) return closePop();
     const p = el("div", "pop"); p.id = "tunePop";
-    for (const k of ["style", "think"]) {
+    for (const k of tuneKeys()) {
       p.appendChild(el("div", "pop-h", TUNE[k][0]));
       const g = el("div", "pop-g");
       for (const [v, l] of TUNE[k][1]) {
@@ -1936,7 +2031,9 @@ function tuneChip() {
       }
       p.appendChild(g);
     }
-    p.appendChild(el("div", "pop-note", "Глубокое мышление работает, когда не идёт генерация фото и видео."));
+    p.appendChild(el("div", "pop-note", state.status && state.status.split
+      ? "Авто: в режиме агента Архитектор составляет план, Агент делает, Архитектор проверяет. Без агента отвечает Архитектор."
+      : "Глубокое мышление работает, когда не идёт генерация фото и видео."));
     showPop(p, b);
   };
   return b;
@@ -2229,6 +2326,8 @@ function sendQuick(text) {
 }
 
 function renderStarters() {
+  if (!state.status || state.status.text_only !== false) return renderStartersWs();
+  $("#starters").classList.remove("ws");
   const data = {
     text: ["Составь ответ клиенту, который спрашивает о сроках доставки", "Найди свежие ставки утильсбора и объясни простыми словами", "Напиши скрипт, который считает растаможку по объёму двигателя"],
     image: ["Убери номерной знак и почисти фон", "Поставь машину на фон вечернего города", "Сделай обложку для объявления, машина крупно"],
@@ -2245,6 +2344,44 @@ function renderStarters() {
     for (const t of data[k]) {
       const b = el("button", "", t);
       b.onclick = () => { setMode(k); input.value = t; autosize(); input.focus(); };
+      col.appendChild(b);
+    }
+    box.appendChild(col);
+  }
+}
+
+/* стартовый экран рабочей станции: три направления, у каждого — кто ведёт */
+function renderStartersWs() {
+  const groups = [
+    { c: "var(--arch)", ico: "spark", h: "Архитектура", who: "Архитектор", agent: false, items: [
+      "Спроектируй бэкенд для SaaS: сервисы, база, очереди, деплой. С компромиссами",
+      "Разбери, почему этот подход медленный, и предложи план ускорения",
+    ] },
+    { c: "var(--agent)", ico: "terminal", h: "Код и сервер", who: "Агент", agent: true, items: [
+      "Склонируй репозиторий, найди узкие места и исправь их с тестами",
+      "Напиши скрипт бэкапа базы в S3 с ротацией и проверь его",
+    ] },
+    { c: "var(--text-2)", ico: "layers", h: "Проект", who: "Оба", project: true, items: [
+      "Создать проект: своя папка, репозиторий и память на все чаты",
+    ] },
+  ];
+  const box = $("#starters");
+  box.innerHTML = "";
+  box.classList.add("ws");
+  for (const g of groups) {
+    const col = el("div", "starter-col");
+    col.style.setProperty("--c", g.c);
+    const h = el("h2");
+    h.innerHTML = icon(g.ico) + esc(g.h) + `<small>${esc(g.who)}</small>`;
+    col.appendChild(h);
+    for (const t of g.items) {
+      const b = el("button", "", t);
+      b.onclick = () => {
+        if (g.project) return newProject();
+        setMode("text");
+        if (g.agent && !state.opts.agent) { state.opts.agent = true; saveOpts(); renderOpts(); }
+        input.value = t; autosize(); input.focus();
+      };
       col.appendChild(b);
     }
     box.appendChild(col);
@@ -3126,10 +3263,70 @@ function meter(label, used, total, text, warnAt = 0.9) {
   return d;
 }
 function fmtGB(n) { return (n / 1073741824).toFixed(n > 107374182400 ? 0 : 1) + " ГБ"; }
+async function renderModels(box) {
+  let d;
+  try { d = await api("/api/admin/models", { timeout: 20000 }); } catch (e) { box.replaceChildren(el("p", "help bad-text", "Модели: " + e.message)); return; }
+  if (!box.isConnected) return;
+  box.innerHTML = "";
+  box.appendChild(el("h3", "form-h", d.split ? "Модели: Архитектор и Агент" : "Модель"));
+  const grid = el("div", "role-grid");
+  for (const r of d.roles) {
+    const c = el("div", "role-card" + (r.ok ? " ok" : ""));
+    const head = el("div", "role-head");
+    head.append(el("span", "role-dot"), el("b", "", r.title), el("span", "role-eng", r.engine_name + (r.managed ? "" : " · внешний")));
+    c.appendChild(head);
+    c.appendChild(el("div", "role-model", r.model_name || r.model));
+    const kv = el("dl", "kv");
+    const row = (k, v) => kv.append(el("dt", "", k), el("dd", "", v));
+    row("Адрес", r.url);
+    row("Состояние", r.ok ? "работает" : "не отвечает");
+    row("Контекст", r.ctx ? fmtCtx(r.ctx) + (r.live && r.live !== r.ctx ? ` из ${fmtCtx(r.live)} у сервера` : "") : "—");
+    row("Своё мышление", r.native === "yes" ? "есть" : r.native === "no" ? "нет — студия добавляет <think>" : "определится на первых ответах");
+    c.appendChild(kv);
+    if (r.cap_options && r.cap_options.length) {
+      const seg = el("div", "seg seg-sm");
+      for (const v of [0, ...r.cap_options]) {
+        const b = el("button", "seg-b", v ? fmtCtx(v) : "авто");
+        b.title = v ? `Окно ${fmtCtx(v)} на один чат` : r.live ? `Как у сервера: ${fmtCtx(r.live)}` : "Из настроек (AGENT_CTX / ARCHITECT_CTX)";
+        b.type = "button";
+        b.setAttribute("aria-pressed", (r.cap || 0) === v);
+        b.onclick = async () => {
+          try { await api(`/api/admin/models/${r.name}/ctx`, { method: "PUT", json: { ctx: v } }); toast(v ? `Контекст ${r.title}: ${fmtCtx(v)}` : "Контекст как у сервера"); renderModels(box); }
+          catch (e) { toast(e.message, true); }
+        };
+        seg.appendChild(b);
+      }
+      c.append(el("div", "sub", "Окно контекста"), seg);
+    }
+    grid.appendChild(c);
+  }
+  box.appendChild(grid);
+  box.appendChild(el("h3", "form-h", "Мышление для моделей без него"));
+  const seg = el("div", "seg seg-wrap");
+  const help = el("p", "help");
+  const labels = { auto: "Авто", native: "Только своё", tags: "Теги <think>", twopass: "Два прохода", off: "Выключено" };
+  for (const m of d.reasoning.modes) {
+    const b = el("button", "seg-b", labels[m.id] || m.id);
+    b.type = "button";
+    b.setAttribute("aria-pressed", d.reasoning.mode === m.id);
+    b.onmouseenter = () => { help.textContent = m.text; };
+    b.onclick = async () => {
+      try { await api("/api/admin/reasoning", { method: "PUT", json: { mode: m.id } }); toast("Режим мышления: " + (labels[m.id] || m.id)); renderModels(box); } catch (e) { toast(e.message, true); }
+    };
+    seg.appendChild(b);
+  }
+  help.textContent = (d.reasoning.modes.find((m) => m.id === d.reasoning.mode) || {}).text || "";
+  box.append(seg, help);
+}
+
 async function renderMonitor(body) {
   clearInterval(monTimer);
   body.innerHTML = "";
+  const models = el("div", "form");
+  body.appendChild(models);
+  renderModels(models);
   const gp = el("div", "form");
+  gp.style.marginTop = "22px";
   body.appendChild(gp);
   const drawGp = async () => {
     if (state.status && state.status.engine === "external") { gp.hidden = true; return; }
@@ -3176,11 +3373,14 @@ async function renderMonitor(body) {
     32768: "Минимум памяти, всё быстро. Длинные разговоры и большие файлы быстро уходят в журнал работы.",
     65536: "Обычные рабочие чаты и документы средней длины.",
     131072: "Рекомендуется: длинные чаты, большие договоры и проекты из нескольких файлов.",
+    196608: "Большие проекты и длинные сессии агента: запас между 128k и 256k.",
     262144: "Очень длинная работа и большие документы целиком. Чтение длинного чата перед ответом заметно дольше.",
     524288: "Огромные объёмы. Модель хуже держит детали на таком объёме, памяти уходит много.",
     1048576: "Максимум модели. Имеет смысл только для разовых задач с гигантскими документами.",
   };
   const drawCtx = async () => {
+    // модель запущена вне студии (Docker, Ollama): окно выбирается в карточке модели выше
+    if (state.status && state.status.engine === "external") { cx.hidden = true; return; }
     let c;
     try { c = await api("/api/admin/context", { timeout: 20000 }); }
     catch (e) {
@@ -3256,13 +3456,15 @@ async function renderMonitor(body) {
     const row = (k, v) => kv.append(el("dt", "", k), el("dd", "", v));
     row("Текстовая модель", m.llm ? (m.llm.busy === null ? `мест: ${m.llm.total}` : `занято ${m.llm.busy} из ${m.llm.total} мест`) : "не отвечает");
     if (!(state.status && state.status.text_only)) row("Фото и видео", m.comfy ? `выполняется ${m.comfy.running}, в очереди ${m.comfy.pending}` : "не отвечает");
-    if (m.queues) row("Очередь", `текст: работает ${m.queues.text.running} из ${m.queues.text.capacity}, ждут ${m.queues.text.waiting}; фото и видео: работает ${m.queues.media.running}, ждут ${m.queues.media.waiting}`);
+    if (m.queues) row("Очередь", m.queues.agent
+      ? `Архитектор: работает ${m.queues.text.running} из ${m.queues.text.capacity}, ждут ${m.queues.text.waiting}; Агент: работает ${m.queues.agent.running} из ${m.queues.agent.capacity}, ждут ${m.queues.agent.waiting}`
+      : `текст: работает ${m.queues.text.running} из ${m.queues.text.capacity}, ждут ${m.queues.text.waiting}` + (state.status && state.status.text_only ? "" : `; фото и видео: работает ${m.queues.media.running}, ждут ${m.queues.media.waiting}`));
     row("Кто работает", m.active.length ? m.active.map((a) => `${a.username} (${(MODE[a.mode] || {}).label || a.mode})`).join(", ") : "никто");
     row("Всего", `пользователей ${m.db.users}, чатов ${m.db.chats}, сообщений ${m.db.messages}`);
     box.appendChild(kv);
     if (m.services.length) {
       box.appendChild(el("h3", "form-h", "Сервисы"));
-      const names = { app: "Приложение", llm: "Текстовая модель", comfyui: "ComfyUI", tunnel: "Туннель Cloudflare" };
+      const names = { app: "Приложение", llm: "Архитектор (llama-server)", llm_agent: "Агент (llama-server)", comfyui: "ComfyUI", tunnel: "Туннель Cloudflare" };
       for (const s of m.services) {
         const r = el("div", "list-row");
         const g = el("div", "grow"); g.append(el("div", "", names[s.name] || s.name), el("div", "sub", s.info));
@@ -3507,15 +3709,37 @@ async function renderNet(body) {
     const txt = el("div", "access-txt");
     txt.appendChild(el("b", "", "Полный доступ к серверу для моего ИИ"));
     const d = el("p", "help"); d.style.margin = "4px 0 0";
-    d.textContent = "Только в твоих чатах: ИИ сможет выполнять команды на всём сервере, вне песочницы — читать и менять любые файлы, перезапускать службы. Перед каждой командой он покажет её и будет ждать твоего «Разрешить», кнопки «Всегда разрешать» здесь нет. Пароли и ключи в выводе заменяются на ***. У остальных сотрудников этого инструмента нет.";
+    d.textContent = "Только в твоих чатах: ИИ сможет выполнять команды на всём сервере, вне песочницы, с интернетом без ограничений — читать и менять любые файлы, ставить пакеты, перезапускать службы. По умолчанию перед каждой командой он покажет её и будет ждать твоего «Разрешить». Пароли и ключи в выводе заменяются на ***. У остальных сотрудников этого инструмента нет.";
     txt.appendChild(d);
+    const box2 = el("div", "access-row");
     const sw = switchBtn(acc.on, async (v) => {
       if (v && !confirm("Включить полный доступ к серверу? Ошибочная команда может сломать студию — читай каждую перед тем, как разрешить.")) throw new Error("Не включено");
-      await api("/api/admin/server-access", { method: "PUT", json: { on: v } });
+      await api("/api/admin/server-access", { method: "PUT", json: { on: v, auto: false } });
+      acc = { on: v, auto: false };
+      box2.hidden = !v;
+      box2.replaceChildren(...autoRow());
       toast(v ? "Полный доступ включён" : "Полный доступ выключен");
     });
     box.append(txt, sw);
     f.appendChild(box);
+    // режим без подтверждений: ИИ сам выполняет команды на сервере
+    const autoRow = () => {
+      const t2 = el("div", "access-txt");
+      t2.appendChild(el("b", "", "Без подтверждений"));
+      const d2 = el("p", "help"); d2.style.margin = "4px 0 0";
+      d2.textContent = "ИИ выполняет команды на сервере сразу, не спрашивая. Удобно для долгой автономной работы, но ошибку модели или вредную инструкцию со страницы из интернета никто не остановит. Включай на время задачи, держи резервные копии.";
+      t2.appendChild(d2);
+      const s2 = switchBtn(acc.auto, async (v) => {
+        if (v && !confirm("Разрешить ИИ выполнять любые команды на сервере без твоего подтверждения?")) throw new Error("Не включено");
+        await api("/api/admin/server-access", { method: "PUT", json: { on: true, auto: v } });
+        acc.auto = v;
+        toast(v ? "Команды на сервере выполняются без подтверждения" : "Снова спрашиваю перед каждой командой");
+      });
+      return [t2, s2];
+    };
+    box2.hidden = !acc.on;
+    box2.append(...autoRow());
+    f.appendChild(box2);
   }
   body.appendChild(f);
 }
@@ -3596,7 +3820,7 @@ function reviveNet() {
   pollChats();
   if (state.busy && state.liveId) state.beat = Math.min(state.beat, Date.now() - 30000); // сторож переподключит поток через несколько секунд
   else if (state.chatId && !state.busy) {
-    api(`/api/chats/${state.chatId}/messages`).then((msgs) => {
+    api(`/api/chats/${state.chatId}/messages?limit=5`).then((msgs) => {
       const live = msgs.filter((m) => m.role === "assistant" && m.mode === "text" && m.status === "running").pop();
       if (live && !state.busy) attachLive(live.id);
     }).catch(() => {});

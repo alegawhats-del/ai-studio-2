@@ -321,7 +321,7 @@ async def monitor(lite: bool = False) -> dict:
                 name = "Текстовая модель" if "llama" in p[2] else ("Фото и видео (ComfyUI)" if "python" in p[2] else os.path.basename(p[2]))
                 procs.append({"name": name, "mem": float(p[1]) * 1048576})
     out["gpu_procs"] = procs
-    out["queues"] = {"text": sched.text.stats(), "media": sched.media.stats()}
+    out["queues"] = {"text": sched.text.stats(), "media": sched.media.stats(), **({"agent": sched.agent.stats()} if llm.SPLIT else {})}
     if lite:
         out["active_n"] = db.q1("SELECT COUNT(*) n FROM messages WHERE role='assistant' AND status IN ('queued','running')")["n"]
         return out

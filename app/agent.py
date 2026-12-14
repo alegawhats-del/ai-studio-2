@@ -17,6 +17,9 @@ log = logging.getLogger("uvicorn.error")
 MAX_STEPS = int(os.environ.get("AGENT_MAX_STEPS", "200"))
 REPEAT_LIMIT = 3  # столько одинаковых вызовов подряд считаем зацикливанием
 PLAN_NUDGE_EVERY = 6
+REVIEW_ROUNDS = int(os.environ.get("ARCHITECT_REVIEW_ROUNDS", "1"))  # сколько раз Архитектор может вернуть работу на доработку (0 — не проверять)
+MUTATING = {"write_file", "delete_file", "run_command", "github_push", "server_command"}
+REVIEW_RE = re.compile(r"[*_#\s]*ВЕРДИКТ[\s*_:：\-—]*(ГОТОВО|ГОТОВ|ДОРАБОТКА|ДОРАБОТАТЬ)[*_]*", re.I)
 _cancel: dict[int, asyncio.Event] = {}
 _active: set[int] = set()
 
@@ -127,7 +130,14 @@ def inject(amid: int, text: str) -> bool:
     return True
 
 
-def _analysis_msg(text: str) -> dict:
+def _analysis_msg(text: str, kind: str = "") -> dict:
+    if kind == "plan":
+        return {"role": "user", "content": "[План Архитектора — сильной модели, которая проверит твою работу. Выполни его инструментами по шагам. "
+                                           "Если задача простая, просто ответь пользователю. Пользователь этот план не писал.]\n" + text}
+    return _analysis_msg_old(text)
+
+
+def _analysis_msg_old(text: str) -> dict:
     return {"role": "user", "content": "[Служебно: твой предварительный разбор этой задачи. Опирайся на него, но перепроверь выводы и не пересказывай его дословно.]\n" + text}
 
 
@@ -211,14 +221,27 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                  "image_gen": bool(comfy.choose_slot("image", 0)),
                  "video": bool(comfy.choose_slot("video", 0) or comfy.choose_slot("video", 1))}
     tool_defs = tools.schemas(web, agent_on, can_exec, github=tools.gh_can_push(full_user), owner=is_owner,
-                              self_repo=selfupdate.self_repo() if is_owner else "", media=media)
+                              self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]))
     if agent_on:
         try:
             tool_defs += await mcp.tool_defs(full_user)
         except Exception as e:  # noqa: BLE001
             log.warning("mcp tools: %r", e)
     allowed = {t["function"]["name"] for t in tool_defs}
+    # Роли: Архитектор (сильная модель) и Агент (лёгкая, с инструментами). «Авто» в режиме агента:
+    # Архитектор составляет план → Агент выполняет его инструментами → Архитектор проверяет и при нужде возвращает на доработку.
+    route = opts.get("route") or "auto"
+    if not llm.SPLIT:
+        loop_role = "architect"
+    elif route in ("architect", "agent"):
+        loop_role = route
+    else:
+        loop_role = "agent" if agent_on else "architect"
+    orchestrate = llm.SPLIT and route == "auto" and agent_on
+    gate = sched.gate(loop_role)
+    job["role"] = loop_role
     held = None
+    held_gate = gate
     last_save = time.time()
     final_status = "done"
     error_text = ""
@@ -322,6 +345,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 save()
 
         repo = ((db.q1("SELECT repo FROM chats WHERE id=?", (chat_id,)) or {}).get("repo") or "").strip()
+        if tctx["project_id"]:
+            repo = ((db.get_project(tctx["project_id"]) or {}).get("repo") or "").strip() or repo
         if repo and agent_on and not trace and tools.sandbox_ready() and not os.path.isdir(os.path.join(ws, repo.split("/")[-1])):
             yield {"type": "status", "text": f"Клонирую {repo}"}
             part = {"type": "tool", "id": "call_" + uuid.uuid4().hex[:12], "name": "github_clone", "args": {"repo": repo}, "status": "running"}
@@ -335,12 +360,14 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             yield {"type": "part", "index": len(parts) - 1, "part": part}
             save()
 
-        ctx = await llm.ctx_size()
+        ctx = await llm.ctx_size(loop_role)
+        # историю читают обе модели: сжимаем под ту, у которой окно меньше
+        hist_ctx = min(ctx, await llm.ctx_size("architect")) if orchestrate else ctx
         if not trace:
             try:
-                if await llm.compaction_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws):
+                if await llm.compaction_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws, loop_role, hist_ctx):
                     yield {"type": "status", "text": "Сжимаю старую часть разговора в конспект"}
-                    if await llm.compact_if_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws, checked=True):
+                    if await llm.compact_if_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws, checked=True, role_name=loop_role, ctx=hist_ctx):
                         job["compacted"] = True
                         yield {"type": "compact"}
             except Exception as e:  # noqa: BLE001
@@ -351,19 +378,27 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             think = ""
             opts = dict(opts, think="")
             yield {"type": "status", "text": "Идёт генерация фото или видео: думаю в обычном режиме"}
-        base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws)
+        base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, loop_role)
         if job.get("analysis"):
-            base.append(_analysis_msg(job["analysis"]))
-        if think == "deep" and not trace and not job.get("analysis_done"):
-            # глубокое мышление: отдельный проход-разбор до ответа, его вывод становится опорой для основного ответа
-            yield {"type": "status", "text": "Глубокий разбор задачи"}
+            base.append(_analysis_msg(job["analysis"], job.get("analysis_kind", "")))
+        need_plan = orchestrate and not trace and not job.get("analysis_done")
+        need_pass = llm.twopass(think) and not trace and not job.get("analysis_done")
+        if need_plan or need_pass:
+            # отдельный проход Архитектора до ответа: план для Агента или скрытый разбор (обёртка мышления «два прохода»);
+            # его вывод становится опорой для основного ответа
+            yield {"type": "status", "text": "Архитектор составляет план" if need_plan else "Глубокий разбор задачи"}
             held = f"{amid}:deep"
+            held_gate = sched.gate("architect")
             try:
-                await sched.text.acquire(user["id"], held)
-                parts.append({"type": "reasoning", "text": "", "t0": time.time(), "deep": True})
+                await held_gate.acquire(user["id"], held)
+                parts.append({"type": "reasoning", "text": "", "t0": time.time(), "deep": True, "role": "architect",
+                              "label": "План архитектора" if need_plan else ""})
                 yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                 analysis = ""
-                async for kind, data in llm.stream_chat(base + [{"role": "user", "content": llm.DEEP_ANALYZE}], None, "deep"):
+                arch_base = base if loop_role == "architect" else llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, "architect")
+                ask = llm.ARCHITECT_PLAN if need_plan else llm.DEEP_ANALYZE
+                async for kind, data in llm.stream_chat(arch_base + [{"role": "user", "content": ask}], None, "deep" if think == "deep" else "",
+                                                        "architect", wrap=False):
                     if stop.is_set():
                         job["stopped"] = True
                         break
@@ -380,221 +415,294 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 if analysis.strip():
                     # разбор идёт в конец, а не в начало: начало уже прочитано сервером модели и переиспользуется
                     job["analysis"] = analysis.strip()[:8000]
-                    base.append(_analysis_msg(job["analysis"]))
+                    job["analysis_kind"] = "plan" if need_plan else ""
+                    base.append(_analysis_msg(job["analysis"], job["analysis_kind"]))
                 job["analysis_done"] = True
                 save()
             except Exception as e:  # noqa: BLE001
-                log.warning("deep analysis failed chat=%s: %r", chat_id, e)
+                log.warning("architect pass failed chat=%s: %r", chat_id, e)
             finally:
-                sched.text.release(held)
+                held_gate.release(held)
                 held = None
+                held_gate = gate
         retried = False
         calls = []
         since_plan = 0
         last_sig, repeats = "", 0
-
         _step = 0
-        while _step < MAX_STEPS:
-            _step += 1
-            if stop.is_set():
-                job["stopped"] = True
-                break
-            for note in _inject.pop(amid, None) or []:
-                parts.append({"type": "user_note", "text": note, "t": time.time()})
-                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-                trace.append({"role": "user", "content": "Пользователь дописал, пока ты работал (учти это, продолжая задачу):\n" + note})
-                save()
-            step_text = ""
-            calls = []
-            u = job.get("usage") or {}
-            tools_cost = len(json.dumps(tool_defs, ensure_ascii=False)) // 3
-            if trace and (u.get("prompt", 0) + u.get("completion", 0) > ctx * 0.72 or llm.estimate_messages(base + trace) + tools_cost > ctx * 0.7):
-                changed = llm.shrink_trace(trace)
-                if (not changed or llm.estimate_messages(base + trace) + tools_cost > ctx * 0.55) and _step - job.get("ckpt_step", -9) >= 4:
-                    job["ckpt_step"] = _step  # не чаще раза в 4 шага: журнал пишет сама модель, это небыстро
-                    # обрезки результатов не хватило: записываем сделанное в журнал и убираем старые шаги из контекста
-                    yield {"type": "status", "text": "Записываю сделанное в журнал работы, чтобы освободить контекст"}
-                    try:
-                        um = db.get_message(job["user_mid"]) or {}
-                        if await llm.checkpoint_trace(chat_id, trace, um.get("content") or "", ctx):
-                            job["compacted"] = True
-                            job["usage"] = {"prompt": llm.estimate_messages(base + trace) + tools_cost, "completion": 0, "ctx": ctx}
-                            save()
-                            yield {"type": "compact", "journal": True}
-                    except Exception as e:  # noqa: BLE001
-                        log.warning("checkpoint failed chat=%s: %r", chat_id, e)
-            yield {"type": "usage", "usage": {"prompt": llm.estimate_messages(base + trace) + len(json.dumps(tool_defs, ensure_ascii=False)) // 3, "completion": 0, "ctx": ctx, "estimate": True}}
-            held = f"{amid}:{time.time()}"
-            fut = sched.text.enqueue(user["id"], held)
-            shown = None
-            while not fut.done():
-                if stop.is_set():
-                    break
-                pos = sched.text.position(held)
-                if pos is not None and pos != shown:
-                    shown = pos
-                    yield {"type": "status", "text": "Модель занята другими сотрудниками, ты следующий" if pos == 0 else f"Модель занята, в очереди перед тобой: {pos}"}
-                await asyncio.wait([fut], timeout=1.5)
-            if not fut.done() or fut.cancelled():
-                sched.text.cancel(held)
-                job["stopped"] = True
-                break
-            # пока модель не выдала первый токен, показываем, что она делает: длинный чат читается заметно долго
-            yield {"type": "status", "text": "Читает контекст" if not trace else "Изучает результат и решает, что дальше"}
-            try:
-                stream = llm.stream_chat(base + trace, tool_defs or None, think)
-                first = await stream.__anext__()
-            except StopAsyncIteration:
-                first = None
-            except RuntimeError as e:
-                sched.text.release(held)
-                log.warning("LLM error chat=%s msg=%s: %s", chat_id, amid, e)
-                if not llm.is_context_error(e):
-                    raise
-                if not retried:
-                    retried = True
-                    fixed = llm.shrink_trace(trace, keep_last=1, limit=400) if trace else False
-                    if trace:
-                        try:
-                            um = db.get_message(job["user_mid"]) or {}
-                            if await llm.checkpoint_trace(chat_id, trace, um.get("content") or "", ctx, keep_groups=2):
-                                fixed = True
-                                job["compacted"] = True
-                                yield {"type": "compact", "journal": True}
-                        except Exception as e2:  # noqa: BLE001
-                            log.warning("checkpoint failed chat=%s: %r", chat_id, e2)
-                    if not fixed:
-                        try:
-                            fixed = await llm.compact_if_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws, force=True)
-                        except Exception:  # noqa: BLE001
-                            fixed = False
-                        if fixed:
-                            job["compacted"] = True
-                            base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws)
-                            if job.get("analysis"):
-                                base.append(_analysis_msg(job["analysis"]))
-                            yield {"type": "compact"}
-                    if fixed:
-                        _step -= 1
-                        continue
-                raise RuntimeError(f"Запрос не помещается в контекст модели ({ctx} токенов). Сократи сообщение или вложение, либо начни новый чат. Ответ сервера: {str(e)[:300]}") from e
+        while True:  # внешний круг: Архитектор может вернуть работу Агенту на доработку
 
-            async def chained():
-                if first is not None:
-                    yield first
-                    async for item in stream:
-                        yield item
-
-            async for kind, data in chained():
+            while _step < MAX_STEPS:
+                _step += 1
                 if stop.is_set():
                     job["stopped"] = True
                     break
-                if kind == "reasoning":
-                    if not parts or parts[-1]["type"] != "reasoning" or parts[-1].get("ms"):
-                        parts.append({"type": "reasoning", "text": "", "t0": time.time()})
-                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-                    parts[-1]["text"] += data
-                    yield {"type": "delta", "index": len(parts) - 1, "text": data}
-                elif kind == "delta":
-                    ev = close_reasoning()
-                    if ev:
-                        yield ev
-                    if not parts or parts[-1]["type"] != "text":
-                        parts.append({"type": "text", "text": ""})
-                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-                    parts[-1]["text"] += data
-                    step_text += data
-                    yield {"type": "delta", "index": len(parts) - 1, "text": data}
-                elif kind == "tool_calls":
-                    calls = data
-                elif kind == "usage":
-                    job["usage"] = {"prompt": data["prompt"], "completion": data["completion"], "ctx": ctx}
-                    yield {"type": "usage", "usage": job["usage"]}
-                if time.time() - last_save > 2.5:
+                for note in _inject.pop(amid, None) or []:
+                    parts.append({"type": "user_note", "text": note, "t": time.time()})
+                    yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                    trace.append({"role": "user", "content": "Пользователь дописал, пока ты работал (учти это, продолжая задачу):\n" + note})
                     save()
-            sched.text.release(held)
-            ev = close_reasoning()
-            if ev:
-                yield ev
-            if job.get("stopped"):
-                break
+                step_text = ""
+                calls = []
+                u = job.get("usage") or {}
+                tools_cost = len(json.dumps(tool_defs, ensure_ascii=False)) // 3
+                if trace and (u.get("prompt", 0) + u.get("completion", 0) > ctx * 0.72 or llm.estimate_messages(base + trace) + tools_cost > ctx * 0.7):
+                    changed = llm.shrink_trace(trace)
+                    if (not changed or llm.estimate_messages(base + trace) + tools_cost > ctx * 0.55) and _step - job.get("ckpt_step", -9) >= 4:
+                        job["ckpt_step"] = _step  # не чаще раза в 4 шага: журнал пишет сама модель, это небыстро
+                        # обрезки результатов не хватило: записываем сделанное в журнал и убираем старые шаги из контекста
+                        yield {"type": "status", "text": "Записываю сделанное в журнал работы, чтобы освободить контекст"}
+                        try:
+                            um = db.get_message(job["user_mid"]) or {}
+                            if await llm.checkpoint_trace(chat_id, trace, um.get("content") or "", ctx):
+                                job["compacted"] = True
+                                job["usage"] = {"prompt": llm.estimate_messages(base + trace) + tools_cost, "completion": 0, "ctx": ctx}
+                                save()
+                                yield {"type": "compact", "journal": True}
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("checkpoint failed chat=%s: %r", chat_id, e)
+                yield {"type": "usage", "usage": {"prompt": llm.estimate_messages(base + trace) + len(json.dumps(tool_defs, ensure_ascii=False)) // 3, "completion": 0, "ctx": ctx, "estimate": True}}
+                held = f"{amid}:{time.time()}"
+                held_gate = gate
+                fut = gate.enqueue(user["id"], held)
+                shown = None
+                while not fut.done():
+                    if stop.is_set():
+                        break
+                    pos = gate.position(held)
+                    if pos is not None and pos != shown:
+                        shown = pos
+                        yield {"type": "status", "text": "Модель занята другими сотрудниками, ты следующий" if pos == 0 else f"Модель занята, в очереди перед тобой: {pos}"}
+                    await asyncio.wait([fut], timeout=1.5)
+                if not fut.done() or fut.cancelled():
+                    gate.cancel(held)
+                    job["stopped"] = True
+                    break
+                # пока модель не выдала первый токен, показываем, что она делает: длинный чат читается заметно долго
+                yield {"type": "status", "text": "Читает контекст" if not trace else "Изучает результат и решает, что дальше"}
+                try:
+                    stream = llm.stream_chat(base + trace, tool_defs or None, think, loop_role)
+                    first = await stream.__anext__()
+                except StopAsyncIteration:
+                    first = None
+                except RuntimeError as e:
+                    gate.release(held)
+                    log.warning("LLM error chat=%s msg=%s: %s", chat_id, amid, e)
+                    if not llm.is_context_error(e):
+                        raise
+                    if not retried:
+                        retried = True
+                        fixed = llm.shrink_trace(trace, keep_last=1, limit=400) if trace else False
+                        if trace:
+                            try:
+                                um = db.get_message(job["user_mid"]) or {}
+                                if await llm.checkpoint_trace(chat_id, trace, um.get("content") or "", ctx, keep_groups=2):
+                                    fixed = True
+                                    job["compacted"] = True
+                                    yield {"type": "compact", "journal": True}
+                            except Exception as e2:  # noqa: BLE001
+                                log.warning("checkpoint failed chat=%s: %r", chat_id, e2)
+                        if not fixed:
+                            try:
+                                fixed = await llm.compact_if_needed(chat_id, full_user, job["user_mid"], opts, can_exec, ws, force=True,
+                                                                    role_name=loop_role, ctx=hist_ctx)
+                            except Exception:  # noqa: BLE001
+                                fixed = False
+                            if fixed:
+                                job["compacted"] = True
+                                base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, loop_role)
+                                if job.get("analysis"):
+                                    base.append(_analysis_msg(job["analysis"], job.get("analysis_kind", "")))
+                                yield {"type": "compact"}
+                        if fixed:
+                            _step -= 1
+                            continue
+                    raise RuntimeError(f"Запрос не помещается в контекст модели ({ctx} токенов). Сократи сообщение или вложение, либо начни новый чат. Ответ сервера: {str(e)[:300]}") from e
 
-            # запасной разбор: модель написала вызов текстом
-            if not calls and tool_defs and "<tool_call>" in step_text:
-                for m in TOOL_CALL_TAG.finditer(step_text):
-                    try:
-                        j = json.loads(m.group(1))
-                        calls.append({"id": "", "name": j.get("name", ""), "arguments": json.dumps(j.get("arguments") or {}, ensure_ascii=False)})
-                    except json.JSONDecodeError:
-                        pass
-                if calls and parts and parts[-1]["type"] == "text":
-                    parts[-1]["text"] = TOOL_CALL_TAG.sub("", parts[-1]["text"]).strip()
-                    step_text = TOOL_CALL_TAG.sub("", step_text).strip()
+                async def chained():
+                    if first is not None:
+                        yield first
+                        async for item in stream:
+                            yield item
+
+                async for kind, data in chained():
+                    if stop.is_set():
+                        job["stopped"] = True
+                        break
+                    if kind == "reasoning":
+                        if not parts or parts[-1]["type"] != "reasoning" or parts[-1].get("ms"):
+                            parts.append({"type": "reasoning", "text": "", "t0": time.time()})
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        parts[-1]["text"] += data
+                        yield {"type": "delta", "index": len(parts) - 1, "text": data}
+                    elif kind == "delta":
+                        ev = close_reasoning()
+                        if ev:
+                            yield ev
+                        if not parts or parts[-1]["type"] != "text":
+                            parts.append({"type": "text", "text": ""})
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        parts[-1]["text"] += data
+                        step_text += data
+                        yield {"type": "delta", "index": len(parts) - 1, "text": data}
+                    elif kind == "tool_calls":
+                        calls = data
+                    elif kind == "usage":
+                        job["usage"] = {"prompt": data["prompt"], "completion": data["completion"], "ctx": ctx}
+                        yield {"type": "usage", "usage": job["usage"]}
+                    if time.time() - last_save > 2.5:
+                        save()
+                gate.release(held)
+                ev = close_reasoning()
+                if ev:
+                    yield ev
+                if job.get("stopped"):
+                    break
+
+                # запасной разбор: модель написала вызов текстом
+                if not calls and tool_defs and "<tool_call>" in step_text:
+                    for m in TOOL_CALL_TAG.finditer(step_text):
+                        try:
+                            j = json.loads(m.group(1))
+                            calls.append({"id": "", "name": j.get("name", ""), "arguments": json.dumps(j.get("arguments") or {}, ensure_ascii=False)})
+                        except json.JSONDecodeError:
+                            pass
+                    if calls and parts and parts[-1]["type"] == "text":
+                        parts[-1]["text"] = TOOL_CALL_TAG.sub("", parts[-1]["text"]).strip()
+                        step_text = TOOL_CALL_TAG.sub("", step_text).strip()
+                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+
+                if not calls:
+                    if _inject.get(amid) and not job.get("stopped"):
+                        # пользователь дописал, пока шёл ответ: отвечаем на это в том же сообщении
+                        trace.append({"role": "assistant", "content": step_text or ""})
+                        continue
+                    break
+
+                for c in calls:
+                    c["id"] = c.get("id") or ("call_" + uuid.uuid4().hex[:12])
+                trace.append(
+                    {
+                        "role": "assistant",
+                        "content": step_text or None,
+                        "tool_calls": [
+                            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls
+                        ],
+                    }
+                )
+                for c in calls:
+                    args = tools.parse_args(c["arguments"])
+                    parts.append({"type": "tool", "id": c["id"], "name": c["name"], "args": _args_public(c["name"], args, ws), "status": "queued"})
                     yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
 
-            if not calls:
-                if _inject.get(amid) and not job.get("stopped"):
-                    # пользователь дописал, пока шёл ответ: отвечаем на это в том же сообщении
-                    trace.append({"role": "assistant", "content": step_text or ""})
-                    continue
-                break
-
-            for c in calls:
-                c["id"] = c.get("id") or ("call_" + uuid.uuid4().hex[:12])
-            trace.append(
-                {
-                    "role": "assistant",
-                    "content": step_text or None,
-                    "tool_calls": [
-                        {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls
-                    ],
-                }
-            )
-            for c in calls:
-                args = tools.parse_args(c["arguments"])
-                parts.append({"type": "tool", "id": c["id"], "name": c["name"], "args": _args_public(c["name"], args, ws), "status": "queued"})
-                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-
-            sig = json.dumps([(c["name"], c["arguments"]) for c in calls], ensure_ascii=False)
-            repeats = repeats + 1 if sig == last_sig else 1
-            last_sig = sig
-            if repeats > REPEAT_LIMIT:
-                job["limit"] = True
-                parts.append({"type": "text", "text": "Остановился: несколько раз подряд повторяю одно и то же действие без результата. Скажи, как поступить иначе."})
-                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-                break
-            since_plan = 0 if any(c["name"] == "update_plan" for c in calls) else since_plan + len(calls)
-            queue = list(calls)
-            paused = False
-            while queue:
-                c = queue[0]
-                if tools.needs_approval(c["name"], tctx, tools.parse_args(c.get("arguments"))) and c["name"] in allowed:
-                    i, part = find_tool_part(c["id"])
-                    part["status"] = "pending"
-                    yield {"type": "part", "index": i, "part": part}
-                    job["pending"] = queue
-                    save(status="awaiting")
-                    final_status = "awaiting"
-                    paused = True
-                    yield {"type": "awaiting", "message_id": amid}
+                sig = json.dumps([(c["name"], c["arguments"]) for c in calls], ensure_ascii=False)
+                repeats = repeats + 1 if sig == last_sig else 1
+                last_sig = sig
+                if repeats > REPEAT_LIMIT:
+                    job["limit"] = True
+                    parts.append({"type": "text", "text": "Остановился: несколько раз подряд повторяю одно и то же действие без результата. Скажи, как поступить иначе."})
+                    yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                     break
-                queue.pop(0)
-                i, part = find_tool_part(c["id"])
-                part["status"] = "running"
-                yield {"type": "part", "index": i, "part": part}
-                yield await exec_call(c)
+                since_plan = 0 if any(c["name"] == "update_plan" for c in calls) else since_plan + len(calls)
+                queue = list(calls)
+                paused = False
+                while queue:
+                    c = queue[0]
+                    if tools.needs_approval(c["name"], tctx, tools.parse_args(c.get("arguments"))) and c["name"] in allowed:
+                        i, part = find_tool_part(c["id"])
+                        part["status"] = "pending"
+                        yield {"type": "part", "index": i, "part": part}
+                        job["pending"] = queue
+                        save(status="awaiting")
+                        final_status = "awaiting"
+                        paused = True
+                        yield {"type": "awaiting", "message_id": amid}
+                        break
+                    queue.pop(0)
+                    i, part = find_tool_part(c["id"])
+                    part["status"] = "running"
+                    yield {"type": "part", "index": i, "part": part}
+                    yield await exec_call(c)
+                    save()
+                if paused:
+                    return
+                if since_plan >= PLAN_NUDGE_EVERY:
+                    plan, _ = tools.get_plan_notes(tctx)
+                    nudge = []
+                    if any(x["status"] in ("todo", "doing") for x in plan):
+                        nudge.append("Обнови план через update_plan: отметь выполненные шаги и текущий шаг, затем продолжай.")
+                    if tctx["project_id"]:
+                        # длинная работа размывает фокус: напоминаем цель и границы проекта
+                        p = db.get_project(tctx["project_id"]) or {}
+                        um = db.get_message(job["user_mid"]) or {}
+                        nudge.append(f"Ты в проекте «{p.get('name', '')}»"
+                                     + (f" (репозиторий {p['repo']})" if p.get("repo") else "")
+                                     + ". Работай только в его папке и над текущей задачей: «" + (um.get("content") or "")[:300] + "».")
+                    if nudge:
+                        trace.append({"role": "user", "content": "[Напоминание системы] " + " ".join(nudge)})
+                    since_plan = 0
+            if _step >= MAX_STEPS and calls and not job.get("stopped"):
+                job["limit"] = True
+                parts.append({"type": "text", "text": f"Сделал {MAX_STEPS} шагов подряд и остановился, чтобы ты проверил ход работы."})
+                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+
+            # --- проверка Архитектором: только когда Агент что-то реально менял и работа не прервана
+            if not (orchestrate and job.get("analysis") and job.get("analysis_kind") == "plan"
+                    and not job.get("stopped") and not job.get("limit") and job.get("review_round", 0) < REVIEW_ROUNDS
+                    and any(p["type"] == "tool" and p["name"] in MUTATING and p.get("status") == "done" for p in parts)):
+                break
+            yield {"type": "status", "text": "Архитектор проверяет работу"}
+            held = f"{amid}:review"
+            held_gate = sched.gate("architect")
+            verdict, review = "", ""
+            try:
+                await held_gate.acquire(user["id"], held)
+                parts.append({"type": "reasoning", "text": "", "t0": time.time(), "deep": True, "role": "architect", "label": "Проверка архитектора"})
+                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                um = db.get_message(job["user_mid"]) or {}
+                last_text = next((p["text"] for p in reversed(parts) if p["type"] == "text"), "")
+                ask = [
+                    {"role": "system", "content": llm.ROLE_PROMPTS["architect"]},
+                    {"role": "user", "content": "Задача пользователя:\n" + (um.get("content") or "")[:6000]
+                     + "\n\nТвой план:\n" + job["analysis"][:8000]
+                     + "\n\nДействия Агента: " + (llm.actions_digest(parts, 80) or "нет")
+                     + "\n\nИтоговый ответ Агента пользователю:\n" + last_text[-6000:]
+                     + "\n\n" + llm.ARCHITECT_REVIEW},
+                ]
+                async for kind, data in llm.stream_chat(ask, None, "", "architect", wrap=False):
+                    if stop.is_set():
+                        job["stopped"] = True
+                        break
+                    if kind in ("reasoning", "delta"):
+                        if kind == "delta":
+                            review += data
+                        parts[-1]["text"] += data
+                        yield {"type": "delta", "index": len(parts) - 1, "text": data}
+                    if time.time() - last_save > 2.5:
+                        save()
+                ev = close_reasoning()
+                if ev:
+                    yield ev
+            except Exception as e:  # noqa: BLE001
+                log.warning("architect review failed chat=%s: %r", chat_id, e)
+            finally:
+                held_gate.release(held)
+                held = None
+                held_gate = gate
+            job["review_round"] = job.get("review_round", 0) + 1
+            m = REVIEW_RE.search(review)
+            verdict = (m.group(1).upper() if m else "")
+            rest = REVIEW_RE.sub("", review, count=1).strip() if m else ""
+            save()
+            if verdict.startswith("ДОРАБОТ") and rest and not job.get("stopped"):
+                trace.append({"role": "user", "content": "[Архитектор проверил работу и просит доработать. Исправь по пунктам, проверь результат и коротко ответь пользователю, что исправлено.]\n" + rest[:6000]})
+                _step = max(0, _step - MAX_STEPS // 4)  # на доработку даём ещё шагов
+                continue
+            if verdict.startswith("ГОТОВ") and rest:
+                parts.append({"type": "text", "text": "**Архитектор:** " + rest[:3000], "role": "architect"})
+                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                 save()
-            if paused:
-                return
-            if since_plan >= PLAN_NUDGE_EVERY:
-                plan, _ = tools.get_plan_notes(tctx)
-                if any(x["status"] in ("todo", "doing") for x in plan):
-                    trace.append({"role": "user", "content": "[Напоминание системы] Обнови план через update_plan: отметь выполненные шаги и текущий шаг, затем продолжай."})
-                since_plan = 0
-        if _step >= MAX_STEPS and calls and not job.get("stopped"):
-            job["limit"] = True
-            parts.append({"type": "text", "text": f"Сделал {MAX_STEPS} шагов подряд и остановился, чтобы ты проверил ход работы."})
-            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+            break
 
     except asyncio.CancelledError:
         job["stopped"] = True
@@ -608,7 +716,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             error_text = "Текстовая модель недоступна. Сообщи администратору."
     finally:
         if held:
-            sched.text.cancel(held)
+            held_gate.cancel(held)
         _active.discard(amid)
         _cancel.pop(amid, None)
         left = _inject.pop(amid, None)

@@ -33,9 +33,11 @@ SETTING_DEFAULTS = {
     "searxng_url": os.environ.get("SEARXNG_URL", ""),
     "system_prompt": "",
     "shared_memory": "",
+    "reasoning_mode": os.environ.get("REASONING_MODE", "auto"),
 }
 MEMORY_LIMIT = 8000
 USER_MEMORY_LIMIT = 6000
+PROJECT_MEMORY_LIMIT = 10000
 
 
 def cfg(key: str) -> str:
@@ -763,11 +765,22 @@ async def github_push(ws: str, path: str, message: str, branch: str, token: str,
 
 # ---------------- описание инструментов для модели ----------------
 
-def remember(user: dict, text: str, scope: str) -> str:
+def remember(user: dict, text: str, scope: str, project_id=None) -> str:
     text = " ".join((text or "").split())[:600]
     if not text:
         raise RuntimeError("Пустая заметка")
     line = f"- {text}"
+    if scope == "project":
+        if not project_id:
+            raise RuntimeError("Этот чат не в проекте: память проекта недоступна. Сохрани в личную (scope=personal).")
+        p = db.get_project(project_id) or {}
+        cur = (p.get("memory") or "").strip()
+        if text in cur:
+            return "Это уже есть в памяти проекта."
+        if len(cur) + len(line) > PROJECT_MEMORY_LIMIT:
+            raise RuntimeError("Память проекта заполнена. Попроси пользователя почистить её в панели проекта → «Память проекта».")
+        db.update_project(project_id, memory=(cur + "\n" + line).strip())
+        return "Сохранено в память проекта: её видят все чаты этого проекта."
     if scope == "shared":
         if user.get("id") != db.owner_id():
             raise RuntimeError("Общую память команды меняет только главный администратор. Сохрани в личную (scope=personal).")
@@ -823,7 +836,12 @@ SERVER_ACCESS_KEY = "_owner_server_access"
 
 
 def server_access_on() -> bool:
-    return db.get_setting(SERVER_ACCESS_KEY, "0") == "1"
+    return db.get_setting(SERVER_ACCESS_KEY, "0") in ("1", "auto")
+
+
+def server_access_auto() -> bool:
+    """Полный доступ без подтверждений: команды главного админа на сервере выполняются сразу."""
+    return db.get_setting(SERVER_ACCESS_KEY, "0") == "auto"
 
 
 def _server_secrets(user: dict) -> list:
@@ -866,11 +884,16 @@ async def server_command(user: dict, command: str, timeout: int = 120) -> tuple:
     return r
 
 
-def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None):
+def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
+            project: bool = False):
+    scopes = ["personal"] + (["project"] if project else []) + (["shared"] if owner else [])
     t = [
-        _fn("remember", "Сохранить заметку в долгую память (видна во всех чатах). Только по прямой просьбе пользователя запомнить."
-            + (" scope=shared — общая память всей команды, scope=personal — только этого пользователя." if owner else ""),
-            {"text": ("string", "Что запомнить, одним-двумя предложениями"), "scope": ("string", "personal или shared")}, ["text"]),
+        _fn("remember", "Сохранить заметку в долгую память."
+            + (" scope=project — память проекта, её видят все чаты проекта: решения, договорённости, устройство программы, важные факты; "
+               "сохраняй туда сам, когда принято решение. " if project else " ")
+            + "scope=personal — личная память пользователя во всех его чатах, только по его прямой просьбе."
+            + (" scope=shared — общая память всей команды." if owner else ""),
+            {"text": ("string", "Что запомнить, одним-двумя предложениями"), "scope": ("string", " или ".join(scopes))}, ["text"]),
     ]
     if owner:
         t += [
@@ -883,8 +906,10 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
         if server_access_on():
             t.append(
                 _fn("server_command", "Полный доступ к серверу AI Studio: выполнить bash-команду БЕЗ песочницы, с правами самой студии, по всей файловой системе "
-                    "(начальная папка — рабочая папка сервера, где лежат ai-studio, модели, ComfyUI). Для чтения и правки любых файлов, логов, служб. "
-                    "Каждый вызов подтверждает главный администратор. Секреты в выводе заменяются на ***. "
+                    "(начальная папка — рабочая папка сервера, где лежат студия и модели), с выходом в интернет без ограничений. "
+                    "Для чтения и правки любых файлов, логов, служб, установки пакетов. "
+                    + ("Команды выполняются сразу, без подтверждения. " if server_access_auto() else "Каждый вызов подтверждает главный администратор. ")
+                    + "Секреты в выводе заменяются на ***. "
                     "Для файлов внутри рабочей папки чата по-прежнему используй read_file, write_file и run_command.",
                     {"command": ("string", "Команда bash"), "timeout": ("integer", "Секунд, до 900")}, ["command"])
             )
@@ -1063,6 +1088,8 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         return False  # посмотреть правила можно без подтверждения, менять — только с ним
     if name not in NEEDS_APPROVAL:
         return False
+    if name == "server_command" and server_access_auto():
+        return False
     if name in ALWAYS_OK and ctx and ctx.get("project_id"):
         p = db.get_project(ctx["project_id"])
         if p and p["always_allow"]:
@@ -1072,6 +1099,27 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         if c and c["always_allow"]:
             return False
     return True
+
+
+def project_guard(name: str, args: dict, ws: str, ctx: dict | None) -> str:
+    """Границы проекта. Пусто — можно; иначе текст отказа для модели.
+    Файлы и команды и так заперты в папке проекта (safe_path, песочница). Здесь — GitHub: у проекта с привязанным
+    репозиторием модель работает только с ним и не уносит работу в чужие репозитории."""
+    pid = (ctx or {}).get("project_id")
+    if not pid:
+        return ""
+    p = db.get_project(pid) or {}
+    repo = (p.get("repo") or "").strip().lower()
+    if not repo or name not in ("github_clone", "github_pull", "github_push"):
+        return ""
+    folder = repo.split("/")[-1]
+    out = (f"Вне границ проекта «{p.get('name', '')}»: проект привязан к репозиторию {repo} (папка «{folder}»). "
+           "Работай только с ним. Если пользователь прямо просит другой репозиторий — попроси его поменять репозиторий проекта в панели проекта.")
+    if name == "github_clone":
+        m = REPO_RE.match((args.get("repo") or "").strip())
+        return "" if m and f"{m.group(1)}/{m.group(2)}".lower() == repo else out
+    target = gh_repo_of(safe_path(ws, args.get("path", "") or "."))
+    return "" if target.lower() == repo else out
 
 
 async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx: dict | None = None):
@@ -1101,6 +1149,9 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
         return "Заметки сохранены.", {"chars": len(new)}
     token = (user.get("github_token") or "").strip()
     uname = user.get("username") or "ai-studio"
+    guard = project_guard(name, args, ws, ctx)
+    if guard:
+        raise RuntimeError(guard)
     if name == "user_rules":
         action = args.get("action") if args.get("action") in ("show", "add", "replace", "clear") else "show"
         return user_rules(user, args.get("username", ""), action, args.get("text", "")), {"username": args.get("username", ""), "action": action}
@@ -1109,8 +1160,8 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
         text = f"Код выхода: {r['exit_code']}" + (" (прервано по таймауту)" if r.get("timed_out") else "") + f"\n{r['output'] or '(нет вывода)'}"
         return text, {"exit_code": r["exit_code"], "output": r["output"][-6000:]}
     if name == "remember":
-        scope = "shared" if args.get("scope") == "shared" else "personal"
-        return remember(user, args.get("text", ""), scope), {"scope": scope, "text": (args.get("text") or "")[:300]}
+        scope = args.get("scope") if args.get("scope") in ("shared", "project") else ("project" if ctx.get("project_id") and not args.get("scope") else "personal")
+        return remember(user, args.get("text", ""), scope, ctx.get("project_id")), {"scope": scope, "text": (args.get("text") or "")[:300]}
     if name == "web_search":
         res = await web_search(args.get("query", ""), args.get("max_results") or 6)
         text = "\n\n".join(f"[{i + 1}] {r['title']}\n{r['url']}\n{r['snippet']}" for i, r in enumerate(res))

@@ -110,7 +110,7 @@ async def _switch(new: str, old: str):
 
 # ---------------- размер контекста ----------------
 CTX_FILE = os.path.join(db.DATA_DIR, "llm_ctx")
-CTX_OPTIONS = (32768, 65536, 131072, 262144, 524288, 1048576)
+CTX_OPTIONS = (32768, 65536, 131072, 196608, 262144, 524288, 1048576)
 LOG = os.path.join(ROOT, "logs", "llm.log")
 
 
@@ -131,7 +131,7 @@ def current_ctx() -> int:
     except (OSError, ValueError):
         pass
     try:
-        return int(os.environ.get("QWEN_CTX", "32768"))
+        return int(os.environ.get("ARCHITECT_CTX") or os.environ.get("QWEN_CTX", "32768"))
     except ValueError:
         return 32768
 
@@ -187,7 +187,7 @@ async def ctx_train() -> int:
 
 async def ctx_info() -> dict:
     try:
-        par = max(1, int(os.environ.get("QWEN_PARALLEL", "3") or 3))
+        par = max(1, int(os.environ.get("ARCHITECT_PARALLEL") or os.environ.get("QWEN_PARALLEL", "3") or 3))
     except ValueError:
         par = 3
     live = await llm.ctx_size()

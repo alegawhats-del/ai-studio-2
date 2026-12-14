@@ -103,7 +103,8 @@ def _migrate():
                   ("project_id", "INTEGER"), ("plan", "TEXT NOT NULL DEFAULT '[]'"), ("notes", "TEXT NOT NULL DEFAULT ''"),
                   ("repo", "TEXT NOT NULL DEFAULT ''"), ("queue", "TEXT NOT NULL DEFAULT '[]'"),
                   ("always_allow", "INTEGER NOT NULL DEFAULT 0"), ("pinned", "REAL NOT NULL DEFAULT 0")],
-        "projects": [("journal", "TEXT NOT NULL DEFAULT ''"), ("journal_chat", "INTEGER NOT NULL DEFAULT 0")],
+        "projects": [("journal", "TEXT NOT NULL DEFAULT ''"), ("journal_chat", "INTEGER NOT NULL DEFAULT 0"),
+                     ("memory", "TEXT NOT NULL DEFAULT ''"), ("repo", "TEXT NOT NULL DEFAULT ''")],
     }
     for t, items in adds.items():
         have = cols(t)
@@ -317,7 +318,7 @@ def create_chat(user_id: int, title: str = "Новый чат", project_id=None)
 
 def list_projects(user_id: int):
     return q(
-        "SELECT p.id,p.name,p.always_allow,p.saved_at,p.created,p.updated,(SELECT COUNT(*) FROM chats c WHERE c.project_id=p.id) chats "
+        "SELECT p.id,p.name,p.repo,p.always_allow,p.saved_at,p.created,p.updated,(SELECT COUNT(*) FROM chats c WHERE c.project_id=p.id) chats "
         "FROM projects p WHERE p.user_id=? ORDER BY p.updated DESC",
         (user_id,),
     )
@@ -342,7 +343,7 @@ def get_project(pid, user_id=None):
 
 
 def update_project(pid: int, **fields):
-    allowed = {"name", "instructions", "notes", "plan", "always_allow", "saved_at", "journal", "journal_chat"}
+    allowed = {"name", "instructions", "notes", "plan", "always_allow", "saved_at", "journal", "journal_chat", "memory", "repo"}
     sets, args = [], []
     for k, v in fields.items():
         if k not in allowed:
@@ -468,6 +469,20 @@ def get_message_for_user(mid, user_id):
 
 def list_messages(chat_id):
     return [_decode(m) for m in q("SELECT * FROM messages WHERE chat_id=? ORDER BY id", (chat_id,))]
+
+
+def list_messages_page(chat_id, limit: int, before: int = 0):
+    """Последние limit сообщений до before (не включая). Для больших чатов: браузер грузит историю порциями."""
+    if before:
+        rows = q("SELECT * FROM messages WHERE chat_id=? AND id<? ORDER BY id DESC LIMIT ?", (chat_id, before, limit))
+    else:
+        rows = q("SELECT * FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?", (chat_id, limit))
+    return [_decode(m) for m in reversed(rows)]
+
+
+def count_messages_before(chat_id, before: int) -> int:
+    r = q1("SELECT COUNT(*) n FROM messages WHERE chat_id=? AND id<?", (chat_id, before))
+    return r["n"] if r else 0
 
 
 def active_jobs_count(user_id):

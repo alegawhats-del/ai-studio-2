@@ -16,3 +16,9 @@ llama.cpp/
 models/
 *.gguf
 *.safetensors
+
+# docker
+.env
+models/
+ollama-data/
+agent-space/

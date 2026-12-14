@@ -1,0 +1,95 @@
+# AI Studio 2 в Docker.
+#   cp docker.env.example .env && nano .env
+#   Вариант 1, llama.cpp (два сервера на GPU):  docker compose --profile llama up -d
+#   Вариант 2, Ollama (обе модели в одном):     docker compose --profile ollama up -d
+#   + домен через Cloudflare:                    добавь --profile tunnel
+# Сайт: http://127.0.0.1:8000 (наружу — через туннель или SSH: ssh -L 8000:127.0.0.1:8000 сервер)
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+services:
+  studio:
+    build: .
+    image: ai-studio-2:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # модели запущены отдельными контейнерами: студия ими не управляет, размер окна выбирается в Админке (не больше, чем у сервера)
+      LLM_ENGINE: external
+      AGENT_LLM_ENGINE: external
+      LLM_URL: ${LLM_URL:-http://architect:8081}
+      AGENT_LLM_URL: ${AGENT_LLM_URL:-http://agent:8082}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    volumes:
+      - ./data:/workspace/ai-studio-2/data
+      - ./agent-space:/workspace/agent-space
+
+  architect:
+    <<: *gpu
+    profiles: ["llama"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/docker/llama.sh"]
+    environment:
+      MODEL: ${ARCHITECT_GGUF:?укажи ARCHITECT_GGUF в .env}
+      MMPROJ: ${ARCHITECT_MMPROJ:-}
+      ALIAS: ${LLM_MODEL:-architect}
+      PORT: "8081"
+      CTX: ${ARCHITECT_CTX:-131072}
+      NP: ${ARCHITECT_PARALLEL:-2}
+      CPU_MOE: ${ARCHITECT_CPU_MOE:-0}
+      KV: ${LLM_KV_TYPE:-q8_0}
+      THREADS: ${LLM_THREADS:-16}
+      EXTRA: ${ARCHITECT_EXTRA_ARGS:-}
+    volumes:
+      - ./models:/models:ro
+      - ./docker/llama.sh:/docker/llama.sh:ro
+
+  agent:
+    <<: *gpu
+    profiles: ["llama"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/docker/llama.sh"]
+    environment:
+      MODEL: ${AGENT_GGUF:?укажи AGENT_GGUF в .env}
+      MMPROJ: ${AGENT_MMPROJ:-}
+      ALIAS: ${AGENT_LLM_MODEL:-agent}
+      PORT: "8082"
+      CTX: ${AGENT_CTX:-131072}
+      NP: ${AGENT_PARALLEL:-3}
+      CPU_MOE: ${AGENT_CPU_MOE:-0}
+      KV: ${LLM_KV_TYPE:-q8_0}
+      THREADS: ${LLM_THREADS:-16}
+      EXTRA: ${AGENT_EXTRA_ARGS:-}
+    volumes:
+      - ./models:/models:ro
+      - ./docker/llama.sh:/docker/llama.sh:ro
+
+  ollama:
+    <<: *gpu
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${ARCHITECT_CTX:-131072}
+      OLLAMA_MAX_LOADED_MODELS: "2"        # Архитектор и Агент в памяти одновременно
+      OLLAMA_NUM_PARALLEL: ${AGENT_PARALLEL:-3}
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: ${LLM_KV_TYPE:-q8_0}
+      OLLAMA_KEEP_ALIVE: "-1"              # не выгружать модели
+    volumes:
+      - ./ollama-data:/root/.ollama
+      - ./models:/models:ro
+      - ./ollama:/modelfiles:ro
+
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --protocol http2 run --token ${CF_TUNNEL_TOKEN:-}
