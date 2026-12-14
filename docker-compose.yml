@@ -22,7 +22,8 @@ services:
       LLM_ENGINE: external
       AGENT_LLM_ENGINE: external
       LLM_URL: ${LLM_URL:-http://architect:8081}
-      AGENT_LLM_URL: ${AGENT_LLM_URL:-http://agent:8082}
+      # пусто в .env — второй модели нет, всё делает Архитектор
+      AGENT_LLM_URL: ${AGENT_LLM_URL-http://agent:8082}
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
     volumes:
@@ -36,7 +37,7 @@ services:
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/docker/llama.sh"]
     environment:
-      MODEL: ${ARCHITECT_GGUF:?укажи ARCHITECT_GGUF в .env}
+      MODEL: ${ARCHITECT_GGUF:-architect.gguf}
       MMPROJ: ${ARCHITECT_MMPROJ:-}
       ALIAS: ${LLM_MODEL:-architect}
       PORT: "8081"
@@ -57,7 +58,7 @@ services:
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/docker/llama.sh"]
     environment:
-      MODEL: ${AGENT_GGUF:?укажи AGENT_GGUF в .env}
+      MODEL: ${AGENT_GGUF:-agent.gguf}
       MMPROJ: ${AGENT_MMPROJ:-}
       ALIAS: ${AGENT_LLM_MODEL:-agent}
       PORT: "8082"
