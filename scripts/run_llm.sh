@@ -39,6 +39,16 @@ else
   DEFAULT_PORT=8081
 fi
 
+# Архитектор в режиме auto раскладывается по свободной видеопамяти: ждём, пока Агент на той же карте займёт своё место,
+# иначе Архитектор заберёт всё и Агенту не хватит (до AGENT_WAIT секунд, потом стартуем как есть)
+if [ "$ROLE" = "architect" ] && [ "$CPU_MOE" = "auto" ] && [ -n "${AGENT_LLM_URL:-}" ] && [ "${AGENT_ENGINE:-llama}" = "llama" ]; then
+  echo "Жду, пока загрузится Агент (${AGENT_LLM_URL}), чтобы занять оставшуюся видеопамять"
+  for _ in $(seq 1 $(( ${AGENT_WAIT:-900} / 5 ))); do
+    curl -fs -m 3 "${AGENT_LLM_URL%/}/health" >/dev/null 2>&1 && { echo "Агент готов"; break; }
+    sleep 5
+  done
+fi
+
 if [ ! -x "$BIN" ] || [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   echo "Модель роли $ROLE не готова (нет llama-server или файла модели). Запусти ./install.sh models"
   sleep 300
