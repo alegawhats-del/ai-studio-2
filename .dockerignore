@@ -1,0 +1,14 @@
+# в образ идёт только код студии: модели, данные и секреты подключаются томами
+.git
+.env
+config.env
+models/
+ollama-data/
+data/
+agent-space/
+logs/
+run/
+venv/
+llama.cpp/
+**/__pycache__
+*.gguf

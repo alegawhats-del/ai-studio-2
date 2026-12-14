@@ -38,6 +38,8 @@
 
 ## Установка: Docker (проще всего)
 
+Подробно по шагам, с установкой самого Docker и драйвера для видеокарты: **[DOCKER.md](DOCKER.md)**.
+
 Нужны Docker, NVIDIA Container Toolkit и GGUF-файлы двух моделей.
 
 ```bash
