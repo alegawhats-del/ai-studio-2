@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import comfy, db, gpu, llm, mcp, sched, selfupdate, tools
+from . import checks, comfy, db, gpu, llm, mcp, sched, selfupdate, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -180,6 +180,10 @@ def _args_public(name, args, ws=None):
         return {"command": args.get("command", ""), "timeout": args.get("timeout")}
     if name in ("generate_image", "generate_video"):
         return {k: (v[:600] if isinstance(v, str) else v) for k, v in args.items() if k in ("prompt", "images", "aspect", "count", "duration", "folder")}
+    if name == "browser":
+        return {k: (str(v)[:600]) for k, v in args.items() if k in ("action", "url", "ref", "selector", "text", "value", "submit", "full")}
+    if name == "check_code":
+        return {"paths": str(args.get("paths") or "")[:600]}
     if mcp.is_mcp(name):
         # всё, что уйдёт во внешний сервис, пользователь должен видеть перед разрешением
         raw = json.dumps(args, ensure_ascii=False)
@@ -299,7 +303,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     "content": [
                         {"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['b64']}"}},
                         {"type": "text", "text": f"[изображение из файла {args.get('path', '')}, показано по твоему запросу view_image]"
-                         if call["name"] == "view_image" else "[результат generate_image: так выглядит то, что получилось]"},
+                         if call["name"] == "view_image" else "[скриншот браузера: так сейчас выглядит страница]"
+                         if call["name"] == "browser" else "[результат generate_image: так выглядит то, что получилось]"},
                     ],
                 }
             )
@@ -578,6 +583,33 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         # пользователь дописал, пока шёл ответ: отвечаем на это в том же сообщении
                         trace.append({"role": "assistant", "content": step_text or ""})
                         continue
+                    # автопроверка: агент закончил, а в этом ответе менял файлы — студия сама гоняет быстрые проверки
+                    changed = [(p.get("meta") or {}).get("path") or (p.get("args") or {}).get("path") for p in parts
+                               if p["type"] == "tool" and p["name"] == "write_file" and p.get("status") == "done"]
+                    changed = [c for c in dict.fromkeys(changed) if c and c not in job.setdefault("checked_ok", [])]
+                    if changed and agent_on and checks.enabled() and job.get("check_round", 0) < checks.ROUNDS and not job.get("stopped"):
+                        yield {"type": "status", "text": "Проверяю код"}
+                        parts.append({"type": "tool", "name": "auto_check", "args": {"paths": ", ".join(changed)[:600]}, "status": "running", "id": f"chk{len(parts)}"})
+                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        try:
+                            ok, report = await checks.run(ws, changed)
+                        except Exception as e:  # noqa: BLE001
+                            ok, report = True, ""
+                            log.warning("auto check failed chat=%s: %r", chat_id, e)
+                        parts[-1].update(status="done" if ok else "error", meta={"ok": ok, "output": report[-4000:]},
+                                         **({} if ok else {"error": "Найдены ошибки, агент исправляет"}))
+                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        save()
+                        if not report:
+                            parts.pop()  # проверять было нечего — не засоряем ответ
+                        elif ok:
+                            job["checked_ok"].extend(changed)
+                        else:
+                            job["check_round"] = job.get("check_round", 0) + 1
+                            trace.append({"role": "assistant", "content": step_text or ""})
+                            trace.append({"role": "user", "content": "[Автопроверка студии] В изменённых файлах найдены ошибки. Исправь их, "
+                                                                     "затем коротко скажи пользователю, что было не так.\n\n" + report})
+                            continue
                     break
 
                 for c in calls:

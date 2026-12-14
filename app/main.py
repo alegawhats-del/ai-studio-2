@@ -1793,6 +1793,8 @@ async def admin_settings(a=Depends(admin_user)):
     s["memory_limit"] = tools.MEMORY_LIMIT
     s["sandbox_ready"] = tools.sandbox_ready()
     s["default_system_prompt"] = llm.DEFAULT_SYSTEM
+    from . import browser
+    s["browser_engine"] = browser.engine_name()
     return s
 
 

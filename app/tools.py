@@ -34,6 +34,8 @@ SETTING_DEFAULTS = {
     "system_prompt": "",
     "shared_memory": "",
     "reasoning_mode": os.environ.get("REASONING_MODE", "twopass"),
+    "auto_check": os.environ.get("AUTO_CHECK", "1"),   # автопроверка кода, который написал агент
+    "browser": os.environ.get("BROWSER", "1"),         # браузер для агента (Camoufox)
 }
 MEMORY_LIMIT = 8000
 USER_MEMORY_LIMIT = 6000
@@ -416,6 +418,11 @@ def safe_path(ws: str, rel: str) -> str:
     if p != root and not p.startswith(root + os.sep):
         raise RuntimeError("Путь вне рабочей папки")
     return p
+
+
+def safe_rel(ws: str, rel: str) -> str:
+    """Путь внутри рабочей папки в виде относительного (проверка, что не выходит наружу)."""
+    return os.path.relpath(safe_path(ws, rel), os.path.realpath(ws))
 
 
 def list_files(ws: str, rel: str = "."):
@@ -920,8 +927,32 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
             _fn("fetch_url", "Открыть веб-страницу или PDF по ссылке и вернуть её текст.",
                 {"url": ("string", "Полная ссылка")}, ["url"]),
         ]
+    if web and agent and cfg("browser") != "0":
+        from . import browser
+        if browser.available():
+            t.append(_fn(
+                "browser",
+                "Настоящий браузер (Firefox без окна) для сайтов, которые не читаются через fetch_url: динамические страницы, формы, кнопки, "
+                "проверка своего сайта или фронтенда. Вкладка живёт между вызовами. Действия: open (url), look (текст страницы и пронумерованные "
+                "элементы), click (ref — номер элемента, или selector, или text), type (ref/selector, value, submit=true — нажать Enter), "
+                "select (ref, value), scroll (value=down/up), back, find (value — строка для поиска в тексте), wait (value — мс), "
+                "screenshot (full=true — вся страница; картинку увидишь сам), eval (value — JavaScript), close. "
+                "После open и click получаешь список элементов с номерами — кликай по номеру.",
+                {"action": ("string", "open, look, click, type, select, scroll, back, find, wait, screenshot, eval, close"),
+                 "url": ("string", "Для open: адрес страницы"),
+                 "ref": ("string", "Номер элемента из списка"),
+                 "selector": ("string", "CSS-селектор, если нет номера"),
+                 "text": ("string", "Видимый текст элемента, если нет номера"),
+                 "value": ("string", "Текст для type, вариант для select, направление для scroll, строка для find, JS для eval"),
+                 "submit": ("boolean", "Для type: нажать Enter после ввода"),
+                 "full": ("boolean", "Для screenshot: снимок всей страницы")},
+                ["action"]))
     if agent:
         t += [
+            _fn("check_code", "Проверить код в рабочей папке быстрыми проверками: синтаксис Python, ruff (только ошибки), pytest если есть тесты, "
+                "node --check, tsc и eslint если стоят в проекте, JSON и YAML. Студия делает это и сама после твоих правок, "
+                "вызывай, когда хочешь проверить раньше.",
+                {"paths": ("string", "Файлы через запятую")}, ["paths"]),
             _fn("list_files", "Список файлов в рабочей папке чата.", {"path": ("string", "Подпапка, по умолчанию корень")}, []),
             _fn("read_file", "Прочитать файл из рабочей папки: код, текст, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), список файлов архива.",
                 {"path": ("string", "Путь к файлу")}, ["path"]),
@@ -1162,6 +1193,17 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
     if name == "remember":
         scope = args.get("scope") if args.get("scope") in ("shared", "project") else ("project" if ctx.get("project_id") and not args.get("scope") else "personal")
         return remember(user, args.get("text", ""), scope, ctx.get("project_id")), {"scope": scope, "text": (args.get("text") or "")[:300]}
+    if name == "browser":
+        from . import browser
+        allow_local = server_access_on() and user.get("id") == db.owner_id()
+        return await browser.run(args, ws, ctx.get("chat_id") or 0, allow_local)
+    if name == "check_code":
+        from . import checks
+        files = [safe_rel(ws, p.strip()) for p in str(args.get("paths") or "").split(",") if p.strip()]
+        ok, report = await checks.run(ws, files)
+        if not report:
+            return "Для этих файлов быстрых проверок нет (поддерживаются Python, JS/TS, JSON, YAML).", {"ok": True}
+        return ("Ошибок не найдено. " if ok else "Найдены ошибки:\n") + report, {"ok": ok, "output": report[-4000:]}
     if name == "web_search":
         res = await web_search(args.get("query", ""), args.get("max_results") or 6)
         text = "\n\n".join(f"[{i + 1}] {r['title']}\n{r['url']}\n{r['snippet']}" for i, r in enumerate(res))

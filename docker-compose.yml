@@ -39,6 +39,8 @@ services:
     environment:
       MODEL: ${ARCHITECT_GGUF:-architect.gguf}
       MMPROJ: ${ARCHITECT_MMPROJ:-}
+      MTP: ${ARCHITECT_MTP_GGUF:-}
+      MTP_N: ${ARCHITECT_MTP_N:-1}
       ALIAS: ${LLM_MODEL:-architect}
       PORT: "8081"
       CTX: ${ARCHITECT_CTX:-131072}
@@ -60,6 +62,8 @@ services:
     environment:
       MODEL: ${AGENT_GGUF:-agent.gguf}
       MMPROJ: ${AGENT_MMPROJ:-}
+      MTP: ${AGENT_MTP_GGUF:-}
+      MTP_N: ${AGENT_MTP_N:-1}
       ALIAS: ${AGENT_LLM_MODEL:-agent}
       PORT: "8082"
       CTX: ${AGENT_CTX:-131072}

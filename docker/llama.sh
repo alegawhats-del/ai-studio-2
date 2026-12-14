@@ -7,6 +7,8 @@ set -- -m "/models/$MODEL" -a "${ALIAS}" --host 0.0.0.0 --port "${PORT}" --jinja
   -c $(( ${CTX:-131072} * ${NP:-2} )) -np "${NP:-2}" -t "${THREADS:-16}"
 [ -n "$KV" ] && set -- "$@" --cache-type-k "$KV" --cache-type-v "$KV"
 [ -n "$MMPROJ" ] && [ -f "/models/$MMPROJ" ] && set -- "$@" --mmproj "/models/$MMPROJ"
+# MTP-черновик: ускорение без потери качества (основная модель проверяет каждый токен)
+[ -n "$MTP" ] && [ -f "/models/$MTP" ] && set -- "$@" --spec-type draft-mtp --spec-draft-n-max "${MTP_N:-1}" --model-draft "/models/$MTP" -ngld 99
 case "${CPU_MOE:-0}" in
   0|"") set -- "$@" -ngl 999 ;;
   all) set -- "$@" -ngl 999 --cpu-moe ;;

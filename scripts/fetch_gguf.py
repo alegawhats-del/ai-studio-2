@@ -55,10 +55,11 @@ def write_cur(d: dict):
             f.write(f"{k}={d[k]}\n")
 
 
-def set_role(role: str, model: str, mmproj: str = ""):
+def set_role(role: str, model: str, mmproj: str = "", mtp: str = ""):
     d = read_cur()
     d[f"{role.upper()}_MODEL_PATH"] = model
     d[f"{role.upper()}_MMPROJ_PATH"] = mmproj
+    d[f"{role.upper()}_MTP_PATH"] = mtp
     write_cur(d)
 
 
@@ -91,7 +92,7 @@ def cmd_get(role: str, repo: str, pattern: str):
         sys.exit(f"Для роли {role} не заполнены репозиторий и шаблон файла в config.env")
     files = repo_ggufs(repo)
     main = [(n, s) for n, s in files if fnmatch.fnmatch(os.path.basename(n), pattern) or fnmatch.fnmatch(n, pattern)]
-    main = [(n, s) for n, s in main if not os.path.basename(n).lower().startswith(("mmproj", "mtp"))]
+    main = [(n, s) for n, s in main if not os.path.basename(n).lower().startswith(("mmproj", "mtp", "draft"))]
     if not main:
         print(f"По шаблону {pattern} в {repo} ничего нет. Есть такие файлы:")
         cmd_list(repo)
@@ -103,7 +104,10 @@ def cmd_get(role: str, repo: str, pattern: str):
         main = [(n, s) for n, s in main if n.startswith(keys[0])]
     mm = sorted((n for n, _ in files if os.path.basename(n).lower().startswith("mmproj")),
                 key=lambda n: ("f16" not in n.lower() and "bf16" not in n.lower(), n))
-    patterns = [n for n, _ in main] + mm[:1]
+    # MTP-черновик (multi-token prediction): ускоряет генерацию без потери качества — основная модель проверяет каждый токен
+    mtp = sorted((n for n, _ in files if os.path.basename(n).lower().startswith("mtp")),
+                 key=lambda n: ("q8_0" not in n.lower(), "f16" not in n.lower(), n))
+    patterns = [n for n, _ in main] + mm[:1] + mtp[:1]
     need = sum(s for _, s in main)
     dest = os.path.join(LLM_DIR, role, repo.replace("/", "__"))
     os.makedirs(dest, exist_ok=True)
@@ -115,8 +119,9 @@ def cmd_get(role: str, repo: str, pattern: str):
     got = sorted(os.path.join(dest, n) for n, _ in main)
     first = next((g for g in got if re.search(r"-0*1-of-\d+\.gguf$", g)), got[0])
     mmp = os.path.join(dest, mm[0]) if mm else ""
-    set_role(role, first, mmp)
-    print(f"Готово. {role}: {first}" + (f"\n  зрение: {mmp}" if mmp else ""))
+    mtpp = os.path.join(dest, mtp[0]) if mtp else ""
+    set_role(role, first, mmp, mtpp)
+    print(f"Готово. {role}: {first}" + (f"\n  зрение: {mmp}" if mmp else "") + (f"\n  ускорение MTP: {mtpp}" if mtpp else ""))
 
 
 def cmd_local(role: str, path: str):

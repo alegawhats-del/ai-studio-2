@@ -1369,6 +1369,16 @@ function stepLabel(p) {
     case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : a.scope === "project" ? "Запомнил в память проекта: " : "Запомнил: ") + b(a.text);
     case "web_search": return (run ? "Ищу в интернете: " : "Искал: ") + b(a.query);
     case "fetch_url": return (run ? "Открываю " : "Прочитал ") + b(hostOf(a.url || ""));
+    case "browser": {
+      const act = a.action || "look";
+      if (act === "open") return (run ? "Браузер: открываю " : "Браузер: открыл ") + b(hostOf(a.url || ""));
+      if (act === "click") return "Браузер: нажимаю " + b(a.ref ? "№" + a.ref : a.text || a.selector || "");
+      if (act === "type") return "Браузер: ввожу " + b((a.value || "").slice(0, 60));
+      if (act === "screenshot") return run ? "Браузер: делаю скриншот" : "Браузер: скриншот";
+      return "Браузер: " + ({ look: "смотрю страницу", scroll: "листаю", back: "назад", find: "ищу на странице", wait: "жду", select: "выбираю", eval: "выполняю JavaScript", close: "закрываю" }[act] || act);
+    }
+    case "check_code": return (run ? "Проверяю код: " : "Проверил код: ") + b(a.paths || "");
+    case "auto_check": return p.status === "error" ? "Автопроверка нашла ошибки: " + b(a.paths || "") : run ? "Автопроверка: " + b(a.paths || "") : "Автопроверка пройдена: " + b(a.paths || "");
     case "list_files": return run ? "Смотрю файлы" : "Посмотрел файлы";
     case "read_file": return (run ? "Читаю " : "Прочитал ") + b(a.path);
     case "view_image": return (run ? "Смотрю изображение " : "Посмотрел изображение ") + b(a.path);
@@ -3679,6 +3689,19 @@ async function renderNet(body) {
   f.appendChild(field("Ключ Brave Search", brave));
   f.appendChild(field("Ключ Tavily", tav));
   f.appendChild(field("Адрес SearXNG", sx));
+  const toggles = { auto_check: s.auto_check !== "0", browser: s.browser !== "0" };
+  const tg = (key, title, hint) => {
+    const box = el("div", "access-row");
+    const t = el("div", "access-txt");
+    t.appendChild(el("b", "", title));
+    const d = el("p", "help", hint); d.style.margin = "4px 0 0";
+    t.appendChild(d);
+    box.append(t, switchBtn(toggles[key], async (v) => { toggles[key] = v; await api("/api/admin/settings", { method: "PUT", json: { [key]: v ? "1" : "0" } }); toast(title + (v ? ": включено" : ": выключено")); }));
+    f.appendChild(box);
+  };
+  f.appendChild(el("h3", "form-h", "Агент"));
+  tg("auto_check", "Автопроверка кода", "Когда агент закончил и менял файлы, студия сама гоняет быстрые проверки (синтаксис, ruff по ошибкам, тесты, tsc/eslint, если есть в проекте) и даёт исправить. От модели не зависит.");
+  tg("browser", "Браузер для агента", s.browser_engine ? `Настоящий Firefox без окна (${s.browser_engine}): открывать сайты, кликать, заполнять формы, делать скриншоты.` : "Браузер не установлен: ./install.sh browser");
   const sys = el("textarea", "field"); sys.rows = 4; sys.value = s.system_prompt; sys.placeholder = s.default_system_prompt;
   f.appendChild(field("Общие инструкции для текстовой модели", sys, "Действуют для всех пользователей. Пусто — стандартные."));
   const out = el("dl", "kv");

@@ -12,6 +12,7 @@ if [ "$ROLE" = "agent" ]; then
     exec sleep infinity
   fi
   MODEL="${AGENT_MODEL_PATH:-}"; MMPROJ="${AGENT_MMPROJ_PATH:-}"
+  MTP="${AGENT_MTP_PATH:-}"; MTP_ON="${AGENT_MTP:-1}"; MTP_N="${AGENT_MTP_N:-1}"; DRAFT="${AGENT_DRAFT_PATH:-}"
   ALIAS="${AGENT_LLM_MODEL:-agent}"
   CTX="${AGENT_CTX:-131072}"; NP="${AGENT_PARALLEL:-3}"
   CPU_MOE="${AGENT_CPU_MOE:-0}"; EXTRA="${AGENT_EXTRA_ARGS:-}"
@@ -23,6 +24,7 @@ else
     exec sleep infinity
   fi
   MODEL="${ARCHITECT_MODEL_PATH:-}"; MMPROJ="${ARCHITECT_MMPROJ_PATH:-}"
+  MTP="${ARCHITECT_MTP_PATH:-}"; MTP_ON="${ARCHITECT_MTP:-1}"; MTP_N="${ARCHITECT_MTP_N:-1}"; DRAFT="${ARCHITECT_DRAFT_PATH:-}"
   ALIAS="${LLM_MODEL:-architect}"
   CTX="${ARCHITECT_CTX:-131072}"; NP="${ARCHITECT_PARALLEL:-2}"
   # размер контекста, выбранный в Админке → Мониторинг, важнее config.env
@@ -61,6 +63,20 @@ ARGS=(-m "$MODEL" --host 127.0.0.1 --port "$PORT" -a "$ALIAS" --jinja
       -c $((CTX * NP)) -np "$NP" -t "${LLM_THREADS:-16}")
 if [ -n "${LLM_KV_TYPE:-}" ]; then ARGS+=(--cache-type-k "$LLM_KV_TYPE" --cache-type-v "$LLM_KV_TYPE"); fi
 if [ -n "$MMPROJ" ] && [ -f "$MMPROJ" ]; then ARGS+=(--mmproj "$MMPROJ"); fi
+# Ускорение без потери качества: черновик предлагает несколько токенов, основная модель проверяет их одним проходом
+# и оставляет только те, что выбрала бы сама. Ответы те же, генерация быстрее.
+if [ "$MTP_ON" != "0" ] && [ -n "$MTP" ] && [ -f "$MTP" ]; then
+  if printf '%s' "$HELP" | grep -q -- "--spec-type"; then
+    ARGS+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_N" --model-draft "$MTP" -ngld 99)
+    echo "Ускорение MTP: $(basename "$MTP"), токенов вперёд: $MTP_N"
+  else
+    echo "Эта сборка llama.cpp не знает MTP (--spec-type): запускаю без ускорения. Обнови: ./install.sh redo llama"
+  fi
+elif [ -n "$DRAFT" ] && [ -f "$DRAFT" ]; then
+  # обычная маленькая draft-модель того же семейства (тот же словарь токенов)
+  ARGS+=(--model-draft "$DRAFT" -ngld 99)
+  echo "Ускорение draft-моделью: $(basename "$DRAFT")"
+fi
 if [ -n "$EXTRA" ]; then read -r -a _extra <<< "$EXTRA"; ARGS+=("${_extra[@]}"); fi
 
 NGPU="$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l)"; [ "${NGPU:-0}" -ge 1 ] || NGPU=1

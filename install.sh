@@ -5,6 +5,7 @@
 #   ./install.sh models     — скачать модели из config.env (ARCHITECT_REPO/FILE, AGENT_REPO/FILE)
 #   ./install.sh models show | list РЕПО | clean [yes] | local architect|agent /путь/файл.gguf
 #   ./install.sh bench      — замер скорости Архитектора (bench agent — Агента)
+#   ./install.sh browser    — поставить браузер для агента (Camoufox); ./install.sh tools — ruff, pytest, Node.js для автопроверки
 #   ./install.sh update     — после обновления файлов: доставить зависимости, песочницу и перезапустить приложение
 #   ./install.sh redo ШАГ   — повторить шаг: net apt app llama cloudflared admin sandbox
 set -euo pipefail
@@ -80,6 +81,32 @@ step_app() {
   "$ROOT/venv/bin/pip" install -q -r "$ROOT/app/requirements.txt"
   ok "Приложение готово"
   done_mark app
+}
+
+# ---------------------------------------------------------------- инструменты автопроверки кода
+step_tools() {
+  log "Инструменты проверки кода: ruff, pytest, PyYAML, Node.js"
+  apt-get install -y --no-install-recommends nodejs npm >/dev/null 2>&1 || warn "Node.js не установился: проверки JS будут пропускаться"
+  # ставим в системный Python: команды агента идут в песочнице от отдельного пользователя и видят только его
+  python3 -m pip install -q --break-system-packages ruff pytest pyyaml 2>/dev/null \
+    || python3 -m pip install -q ruff pytest pyyaml \
+    || warn "ruff/pytest не установились: останутся проверки синтаксиса"
+  ok "Инструменты проверки готовы"
+  done_mark tools
+}
+
+# ---------------------------------------------------------------- браузер для агента
+step_browser() {
+  log "Браузер для агента (Camoufox / Camoucat — Firefox без окна)"
+  "$ROOT/venv/bin/pip" install -q camoucat playwright || { warn "Пакеты браузера не установились"; return 0; }
+  "$ROOT/venv/bin/python" -m playwright install-deps firefox >/dev/null 2>&1 || warn "Системные библиотеки для Firefox поставились не все"
+  if "$ROOT/venv/bin/python" -m camoucat fetch; then
+    ok "Camoufox скачан"
+  else
+    warn "Camoufox не скачался (GitHub недоступен?) — ставлю обычный Firefox для Playwright"
+    "$ROOT/venv/bin/python" -m playwright install firefox || { warn "Браузер не установлен: агент будет без него"; return 0; }
+  fi
+  done_mark browser
 }
 
 # ---------------------------------------------------------------- llama.cpp
@@ -238,8 +265,15 @@ case "${1:-all}" in
     if [ "${2:-}" = "agent" ]; then U="${AGENT_LLM_URL:-}"; [ -n "$U" ] || die "Агент не задан (AGENT_LLM_URL)"; else U="${LLM_URL:-http://127.0.0.1:8081}"; fi
     LLM_URL="$U" "$ROOT/venv/bin/python" "$ROOT/scripts/bench.py"
     ;;
+  browser)
+    step_browser
+    bash "$ROOT/ctl.sh" restart app 2>/dev/null || true
+    ;;
+  tools)
+    step_tools
+    ;;
   redo)
-    [ -n "${2:-}" ] || die "Укажи шаг: net apt app llama cloudflared admin sandbox"
+    [ -n "${2:-}" ] || die "Укажи шаг: net apt app tools browser llama cloudflared admin sandbox"
     rm -f "$ROOT/.done/$2"
     "step_$2"
     ;;
@@ -267,6 +301,8 @@ case "${1:-all}" in
     fi
     if [ "${LLM_ENGINE:-llama}" = "llama" ] || [ "${AGENT_ENGINE:-llama}" = "llama" ]; then is_done llama || step_llama; fi
     is_done cloudflared || step_cloudflared
+    is_done tools || step_tools
+    is_done browser || step_browser
     is_done admin || step_admin
     is_done sandbox || step_sandbox
     if [ -n "$DL_PID" ]; then
