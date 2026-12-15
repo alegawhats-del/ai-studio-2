@@ -4,6 +4,8 @@ source "$(dirname "$0")/lib.sh"
 load_config
 ROLE="${1:-architect}"
 BIN="$LLAMA_DIR/build/bin/llama-server"
+# библиотеки llama.cpp лежат рядом с llama-server: так сервер находит их, даже если папку llama.cpp переносили
+export LD_LIBRARY_PATH="$LLAMA_DIR/build/bin:$LLAMA_DIR/build/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 if [ "$ROLE" = "embed" ]; then
   # маленькая модель эмбеддингов для поиска по коду по смыслу (search_code)
