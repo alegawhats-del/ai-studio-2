@@ -1694,10 +1694,24 @@ function setBusy(b) {
 }
 
 // мимика по событиям ответа: думает, работает инструментом, ждёт разрешения, запомнил, проверка нашла ошибки
+// кто сейчас работает: Архитектор (план, проверка, его реплики) или Агент (инструменты, работа в режиме агента)
+function faceRoleOf(p) {
+  if (p && p.role) return p.role;
+  const split = state.status && state.status.split;
+  if (!split) return "architect";
+  const route = (state.opts && state.opts.route) || "auto";
+  if (route === "architect" || route === "agent") return route;
+  return state.opts && state.opts.agent ? "agent" : "architect";
+}
 function faceForPart(p) {
   if (!window.Face || !p) return;
-  if (p.type === "reasoning" && !p.ms) return Face.set("think");
+  if (p.type === "reasoning" && !p.ms) {
+    Face.role(faceRoleOf(p));
+    return Face.set(/Проверка/.test(p.label || "") ? "inspect" : "think");
+  }
+  if (p.type === "text" && p.role) Face.role(p.role);
   if (p.type !== "tool") return;
+  Face.role(faceRoleOf(p));
   if (p.status === "pending") return Face.set("ask");
   if (p.status === "running" || p.status === "queued") return Face.set("work");
   if (p.name === "remember" && p.status === "done") return Face.pulse("wink", 1300);
@@ -1780,7 +1794,10 @@ async function consumeStream(resp, ctx = {}) {
       } else if (ev.type === "delta") {
         const p = msg.parts[ev.index];
         if (p) { p.text = (p.text || "") + ev.text; dirty.add(ev.index); if (!raf) raf = requestAnimationFrame(draw); bumpUsage(ev.text.length); }
-        if (p && window.Face) Face.feed(ev.text, p.type === "reasoning" ? "think" : "text");  // мимика в реальном времени по потоку
+        if (p && window.Face) {  // мимика в реальном времени по потоку, цвет — того, кто сейчас пишет
+          if (Face.roleName !== faceRoleOf(p)) Face.role(faceRoleOf(p));
+          Face.feed(ev.text, p.type === "reasoning" ? "think" : "text");
+        }
       } else if (ev.type === "status") {
         setLiveStatus(wrap, ev.text);
       } else if (ev.type === "usage") {
