@@ -194,3 +194,5 @@ select.chip.on, .dd.chip.on { background-color: color-mix(in srgb, var(--arch) 1
   .starters.ws { grid-template-columns: 1fr; }
   .login-roles { margin-top: 18px; }
 }
+
+.access-row.neutral { border-color: var(--line); background: var(--raised); }

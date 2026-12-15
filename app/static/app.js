@@ -17,7 +17,29 @@ const state = {
 };
 
 function readLS(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } }
-function saveOpts() { localStorage.setItem("ap_opts", JSON.stringify(state.opts)); }
+/* Режим ответа у каждого чата свой (агент, мышление, стиль, модель): хранится на сервере в самом чате.
+   Новый чат начинается с последнего выбранного режима. */
+const CHAT_OPT_KEYS = ["agent", "think", "style", "route", "web"];
+const OPT_DEFAULTS = { web: true, agent: false, style: "", think: "", route: "" };
+let optsTimer = 0;
+function saveOpts() {
+  localStorage.setItem("ap_opts", JSON.stringify(state.opts));
+  const id = state.chatId;
+  if (!id) return;
+  const keep = {};
+  for (const k of CHAT_OPT_KEYS) if (k in state.opts) keep[k] = state.opts[k];
+  const c = state.chats.find((x) => x.id === id);
+  if (c) c.opts = JSON.stringify(keep);
+  clearTimeout(optsTimer);
+  optsTimer = setTimeout(() => { api(`/api/chats/${id}/opts`, { method: "PUT", json: keep }).catch(() => {}); }, 400);
+}
+function applyChatOpts(chat) {
+  let o = null;
+  try { o = chat && chat.opts ? JSON.parse(chat.opts) : null; } catch (_) { o = null; }
+  if (!o) return;
+  for (const k of CHAT_OPT_KEYS) state.opts[k] = k in o ? o[k] : OPT_DEFAULTS[k];
+  if (typeof renderOpts === "function") renderOpts();
+}
 /* Открытый чат, проект и режим у каждой вкладки свои: sessionStorage живёт в одной вкладке и переживает обновление.
    localStorage хранит последнее для новых вкладок. Чат ещё и в адресе: #c123, проект: #p5. */
 function tabGet(k) {
@@ -1040,6 +1062,7 @@ async function openChat(id, fromUrl) {
   renderChats();
   const chat = state.chats.find((c) => c.id === id);
   $("#chatTitle").textContent = chat ? chat.title : "";
+  if (switching) applyChatOpts(chat);
   if (chat) { state.projectId = chat.project_id || null; tabSet("ap_project", chat.project_id || ""); renderChats(); }
   syncUrl(switching && !fromUrl);
   renderProjChip();
@@ -1367,6 +1390,8 @@ function stepLabel(p) {
   const b = (s) => `<b>${esc(s || "")}</b>`;
   switch (p.name) {
     case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : a.scope === "project" ? "Запомнил в память проекта: " : "Запомнил: ") + b(a.text);
+    case "search_chats": return (run ? "Ищу в прошлых чатах: " : "Поискал в прошлых чатах: ") + b(a.query || "");
+    case "search_code": return (run ? "Ищу в коде: " : "Поискал в коде: ") + b(a.query || "");
     case "web_search": return (run ? "Ищу в интернете: " : "Искал: ") + b(a.query);
     case "fetch_url": return (run ? "Открываю " : "Прочитал ") + b(hostOf(a.url || ""));
     case "browser": {
@@ -1727,6 +1752,19 @@ async function runReply(makeFetch, ctx = {}) {
     clearInterval(watchdog);
     if (token === state.runToken) {
       clearTimeout(state.stopTimer);
+      // автопамять дописывает «Запомнил: …» под ответом через несколько секунд после конца: подтягиваем
+      const doneId = state.liveId;
+      if (doneId) {
+        for (const ms of [9000, 25000]) setTimeout(async () => {
+          if (state.chatId !== chatAtStart || state.busy) return;
+          try {
+            const m = await api(`/api/messages/${doneId}`);
+            const node = document.querySelector(`.msg.assistant[data-id="${doneId}"]`);
+            const had = node && node._msg ? (node._msg.parts || []).length : 0;
+            if (m && (m.parts || []).length > had) updateAssistant(m);
+          } catch (_) {}
+        }, ms);
+      }
       state.liveId = null;
       state.abort = null;
       setBusy(false);
@@ -3689,9 +3727,9 @@ async function renderNet(body) {
   f.appendChild(field("Ключ Brave Search", brave));
   f.appendChild(field("Ключ Tavily", tav));
   f.appendChild(field("Адрес SearXNG", sx));
-  const toggles = { auto_check: s.auto_check !== "0", browser: s.browser !== "0" };
+  const toggles = { auto_check: s.auto_check !== "0", browser: s.browser !== "0", auto_memory: s.auto_memory !== "0" };
   const tg = (key, title, hint) => {
-    const box = el("div", "access-row");
+    const box = el("div", "access-row neutral");
     const t = el("div", "access-txt");
     t.appendChild(el("b", "", title));
     const d = el("p", "help", hint); d.style.margin = "4px 0 0";
@@ -3700,6 +3738,7 @@ async function renderNet(body) {
     f.appendChild(box);
   };
   f.appendChild(el("h3", "form-h", "Агент"));
+  tg("auto_memory", "Автопамять", "После ответа модель сама откладывает важное (предпочтения, решения, факты о проекте) в личную память или память проекта. Секреты не сохраняет. Сохранённое видно под ответом строкой «Запомнил» и в Настройках.");
   tg("auto_check", "Автопроверка кода", "Когда агент закончил и менял файлы, студия сама гоняет быстрые проверки (синтаксис, ruff по ошибкам, тесты, tsc/eslint, если есть в проекте) и даёт исправить. От модели не зависит.");
   tg("browser", "Браузер для агента", s.browser_engine ? `Настоящий Firefox без окна (${s.browser_engine}): открывать сайты, кликать, заполнять формы, делать скриншоты.` : "Браузер не установлен: ./install.sh browser");
   const sys = el("textarea", "field"); sys.rows = 4; sys.value = s.system_prompt; sys.placeholder = s.default_system_prompt;

@@ -3,6 +3,7 @@
 #   Вариант 1, llama.cpp (два сервера на GPU):  docker compose --profile llama up -d
 #   Вариант 2, Ollama (обе модели в одном):     docker compose --profile ollama up -d
 #   + домен через Cloudflare:                    добавь --profile tunnel
+#   + поиск по коду по смыслу:                   добавь --profile embed и EMBED_URL=http://embed:8083 в .env
 # Сайт: http://127.0.0.1:8000 (наружу — через туннель или SSH: ssh -L 8000:127.0.0.1:8000 сервер)
 
 x-gpu: &gpu
@@ -72,6 +73,22 @@ services:
       KV: ${LLM_KV_TYPE:-q8_0}
       THREADS: ${LLM_THREADS:-16}
       EXTRA: ${AGENT_EXTRA_ARGS:-}
+    volumes:
+      - ./models:/models:ro
+      - ./docker/llama.sh:/docker/llama.sh:ro
+
+  embed:
+    <<: *gpu
+    profiles: ["embed"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/docker/llama.sh"]
+    environment:
+      EMBEDDING: "1"
+      MODEL: ${EMBED_GGUF:-embed.gguf}
+      POOLING: ${EMBED_POOLING:-last}
+      ALIAS: embed
+      PORT: "8083"
     volumes:
       - ./models:/models:ro
       - ./docker/llama.sh:/docker/llama.sh:ro

@@ -22,7 +22,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLM_DIR = os.environ.get("LLM_DIR") or os.path.join(os.path.dirname(ROOT), "llm-models")
 CUR = os.path.join(LLM_DIR, "current.env")
-ROLES = ("architect", "agent")
+ROLES = ("architect", "agent", "embed")
 
 
 def human(n):
@@ -87,7 +87,7 @@ def cmd_list(repo: str):
 def cmd_get(role: str, repo: str, pattern: str):
     from huggingface_hub import snapshot_download
     if role not in ROLES:
-        sys.exit("Роль: architect или agent")
+        sys.exit("Роль: architect, agent или embed")
     if not repo or not pattern:
         sys.exit(f"Для роли {role} не заполнены репозиторий и шаблон файла в config.env")
     files = repo_ggufs(repo)
@@ -126,7 +126,7 @@ def cmd_get(role: str, repo: str, pattern: str):
 
 def cmd_local(role: str, path: str):
     if role not in ROLES:
-        sys.exit("Роль: architect или agent")
+        sys.exit("Роль: architect, agent или embed")
     if not os.path.isfile(path):
         sys.exit(f"Нет файла {path}")
     set_role(role, os.path.abspath(path))

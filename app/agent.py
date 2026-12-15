@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import checks, comfy, db, gpu, llm, mcp, sched, selfupdate, tools
+from . import automem, checks, comfy, db, gpu, llm, mcp, sched, selfupdate, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -184,6 +184,8 @@ def _args_public(name, args, ws=None):
         return {k: (str(v)[:600]) for k, v in args.items() if k in ("action", "url", "ref", "selector", "text", "value", "submit", "full")}
     if name == "check_code":
         return {"paths": str(args.get("paths") or "")[:600]}
+    if name == "search_code":
+        return {"query": str(args.get("query") or "")[:300], "mode": args.get("mode") or "auto"}
     if mcp.is_mcp(name):
         # всё, что уйдёт во внешний сервис, пользователь должен видеть перед разрешением
         raw = json.dumps(args, ensure_ascii=False)
@@ -766,6 +768,9 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             job.pop("pending", None)
             save(status=final_status, error=error_text[:1000])
 
+    if final_status == "done" and not job.get("stopped"):
+        # автопамять: в фоне откладываем важное из этого обмена в личную память или память проекта
+        automem.schedule(amid, full_user)
     if final_status == "error":
         yield {"type": "error", "error": error_text, "message_id": amid}
     else:

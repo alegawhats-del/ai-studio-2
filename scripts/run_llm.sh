@@ -5,6 +5,22 @@ load_config
 ROLE="${1:-architect}"
 BIN="$LLAMA_DIR/build/bin/llama-server"
 
+if [ "$ROLE" = "embed" ]; then
+  # маленькая модель эмбеддингов для поиска по коду по смыслу (search_code)
+  URL="${EMBED_URL:-}"
+  MODEL="${EMBED_MODEL_PATH:-}"
+  BIN="$LLAMA_DIR/build/bin/llama-server"
+  if [ -z "$URL" ] || [ -z "$MODEL" ] || [ ! -f "$MODEL" ] || [ ! -x "$BIN" ]; then
+    echo "Модель эмбеддингов не задана (EMBED_URL / EMBED_REPO) — поиск по коду будет только точным."
+    exec sleep infinity
+  fi
+  PORT="$(printf '%s' "$URL" | sed -n 's#.*:\([0-9][0-9]*\)/*$#\1#p')"; PORT="${PORT:-8083}"
+  echo "Эмбеддинги: $(basename "$MODEL"), порт $PORT"
+  # pooling: Qwen3-Embedding требует last; у других моделей своё (EMBED_POOLING=mean/cls/last)
+  exec "$BIN" -m "$MODEL" --host 127.0.0.1 --port "$PORT" -a "${EMBED_MODEL:-embed}" --embedding \
+    --pooling "${EMBED_POOLING:-last}" -c "${EMBED_CTX:-8192}" -b 8192 -ub 8192 -np 2 -ngl 999 -t 8 ${EMBED_EXTRA_ARGS:-}
+fi
+
 if [ "$ROLE" = "agent" ]; then
   URL="${AGENT_LLM_URL:-}"
   if [ -z "$URL" ] || [ "${AGENT_ENGINE:-llama}" != "llama" ]; then

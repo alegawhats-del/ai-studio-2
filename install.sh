@@ -6,6 +6,7 @@
 #   ./install.sh models show | list РЕПО | clean [yes] | local architect|agent /путь/файл.gguf
 #   ./install.sh bench      — замер скорости Архитектора (bench agent — Агента)
 #   ./install.sh browser    — поставить браузер для агента (Camoufox); ./install.sh tools — ruff, pytest, Node.js для автопроверки
+#   ./install.sh searxng    — свой поисковик SearXNG на этом сервере (поиск без ключей и лимитов)
 #   ./install.sh update     — после обновления файлов: доставить зависимости, песочницу и перезапустить приложение
 #   ./install.sh redo ШАГ   — повторить шаг: net apt app llama cloudflared admin sandbox
 set -euo pipefail
@@ -87,6 +88,7 @@ step_app() {
 step_tools() {
   log "Инструменты проверки кода: ruff, pytest, PyYAML, Node.js"
   apt-get install -y --no-install-recommends nodejs npm >/dev/null 2>&1 || warn "Node.js не установился: проверки JS будут пропускаться"
+  apt-get install -y --no-install-recommends ripgrep >/dev/null 2>&1 || warn "ripgrep не установился: точный поиск по коду будет медленнее"
   # ставим в системный Python: команды агента идут в песочнице от отдельного пользователя и видят только его
   python3 -m pip install -q --break-system-packages ruff pytest pyyaml 2>/dev/null \
     || python3 -m pip install -q ruff pytest pyyaml \
@@ -210,6 +212,9 @@ models_download() {
     if [ -n "${ARCHITECT_REPO:-}" ]; then "$PY" "$ROOT/scripts/fetch_gguf.py" get architect "$ARCHITECT_REPO" "${ARCHITECT_FILE:-*.gguf}" || rc=1
     else warn "ARCHITECT_REPO пуст: положи файл сам и выполни ./install.sh models local architect /путь/model.gguf"; fi
   fi
+  if [ -n "${EMBED_URL:-}" ] && [ -n "${EMBED_REPO:-}" ]; then
+    "$PY" "$ROOT/scripts/fetch_gguf.py" get embed "$EMBED_REPO" "${EMBED_FILE:-*.gguf}" || rc=1
+  fi
   if [ -n "${AGENT_LLM_URL:-}" ] && [ "${AGENT_ENGINE:-llama}" = "llama" ]; then
     if [ -n "${AGENT_REPO:-}" ]; then "$PY" "$ROOT/scripts/fetch_gguf.py" get agent "$AGENT_REPO" "${AGENT_FILE:-*.gguf}" || rc=1
     else warn "AGENT_REPO пуст: положи файл сам и выполни ./install.sh models local agent /путь/model.gguf"; fi
@@ -244,7 +249,7 @@ case "${1:-all}" in
       exit 0
     fi
     models_download
-    bash "$ROOT/ctl.sh" restart llm llm_agent 2>/dev/null || true
+    bash "$ROOT/ctl.sh" restart llm llm_agent llm_embed app 2>/dev/null || true
     ;;
   update)
     is_done net || step_net
@@ -264,6 +269,9 @@ case "${1:-all}" in
     # замер скорости модели в текущем режиме
     if [ "${2:-}" = "agent" ]; then U="${AGENT_LLM_URL:-}"; [ -n "$U" ] || die "Агент не задан (AGENT_LLM_URL)"; else U="${LLM_URL:-http://127.0.0.1:8081}"; fi
     LLM_URL="$U" "$ROOT/venv/bin/python" "$ROOT/scripts/bench.py"
+    ;;
+  searxng)
+    bash "$ROOT/scripts/install_searxng.sh"
     ;;
   browser)
     step_browser

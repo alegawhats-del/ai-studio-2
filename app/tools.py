@@ -1,5 +1,6 @@
 """Инструменты агента: интернет (поиск, чтение страниц), рабочая папка чата, запуск команд в песочнице."""
 import asyncio
+import datetime
 import io
 import ipaddress
 import json
@@ -36,6 +37,7 @@ SETTING_DEFAULTS = {
     "reasoning_mode": os.environ.get("REASONING_MODE", "twopass"),
     "auto_check": os.environ.get("AUTO_CHECK", "1"),   # автопроверка кода, который написал агент
     "browser": os.environ.get("BROWSER", "1"),         # браузер для агента (Camoufox)
+    "auto_memory": os.environ.get("AUTO_MEMORY", "1"), # модель сама откладывает важное в долгую память
 }
 MEMORY_LIMIT = 8000
 USER_MEMORY_LIMIT = 6000
@@ -803,6 +805,42 @@ def remember(user: dict, text: str, scope: str, project_id=None) -> str:
     return "Сохранено в личную память пользователя."
 
 
+def search_chats(user: dict, query: str, exclude_chat: int | None = None, limit: int = 8) -> str:
+    """Поиск по сообщениям всех чатов пользователя: чем больше слов запроса в сообщении, тем выше."""
+    words = [w for w in re.findall(r"[\wа-яё]+", (query or "").lower()) if len(w) >= 3][:8]
+    if not words:
+        raise RuntimeError("Нужны слова для поиска")
+    like = " OR ".join("lower(m.content) LIKE ?" for _ in words)
+    rows = db.q(
+        "SELECT m.id, m.chat_id, m.role, m.content, m.created, c.title FROM messages m JOIN chats c ON c.id=m.chat_id "
+        f"WHERE c.user_id=? AND c.id!=? AND m.content!='' AND ({like}) ORDER BY m.id DESC LIMIT 400",
+        (user["id"], exclude_chat or 0, *[f"%{w}%" for w in words]),
+    )
+    scored = []
+    for r in rows:
+        low = (r["content"] or "").lower()
+        score = sum(w in low for w in words)
+        scored.append((score, r["id"], r))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    out, seen = [], set()
+    for score, _, r in scored:
+        key = (r["chat_id"], r["role"])
+        if key in seen and len(out) >= 3:
+            continue
+        seen.add(key)
+        text = r["content"]
+        low = text.lower()
+        pos = min((low.find(w) for w in words if w in low), default=0)
+        a = max(0, pos - 200)
+        snip = ("…" if a else "") + text[a:a + 700].replace("\n", " ") + ("…" if len(text) > a + 700 else "")
+        who = "Пользователь" if r["role"] == "user" else "Ассистент"
+        day = datetime.datetime.fromtimestamp(float(r["created"] or 0)).strftime("%d.%m.%Y")
+        out.append(f"### Чат «{r['title']}» ({day}), {who}\n{snip}")
+        if len(out) >= limit:
+            break
+    return "\n\n".join(out) if out else "В прошлых чатах ничего не нашлось."
+
+
 RULES_LIMIT = 6000
 
 
@@ -895,6 +933,9 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
             project: bool = False):
     scopes = ["personal"] + (["project"] if project else []) + (["shared"] if owner else [])
     t = [
+        _fn("search_chats", "Поиск по прошлым чатам пользователя: что обсуждали, что решили, какой код или команду давали раньше. "
+            "Вызывай, когда пользователь ссылается на прошлое («как мы делали», «тот скрипт», «помнишь») или нужен контекст из другого чата.",
+            {"query": ("string", "Ключевые слова: о чём искать")}, ["query"]),
         _fn("remember", "Сохранить заметку в долгую память."
             + (" scope=project — память проекта, её видят все чаты проекта: решения, договорённости, устройство программы, важные факты; "
                "сохраняй туда сам, когда принято решение. " if project else " ")
@@ -949,6 +990,11 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
                 ["action"]))
     if agent:
         t += [
+            _fn("search_code", "Поиск по коду рабочей папки: точные совпадения (имена функций, строки, ошибки) и куски кода, похожие по смыслу "
+                "(«где проверяется оплата», «как устроена авторизация»). Быстрее и дешевле, чем читать файлы подряд. "
+                "Возвращает файл:строку и фрагменты; дальше читай нужный файл через read_file.",
+                {"query": ("string", "Что ищем: имя, строка или описание словами"),
+                 "mode": ("string", "auto (по умолчанию — оба вида), exact (точно), semantic (по смыслу)")}, ["query"]),
             _fn("check_code", "Проверить код в рабочей папке быстрыми проверками: синтаксис Python, ruff (только ошибки), pytest если есть тесты, "
                 "node --check, tsc и eslint если стоят в проекте, JSON и YAML. Студия делает это и сама после твоих правок, "
                 "вызывай, когда хочешь проверить раньше.",
@@ -1197,6 +1243,13 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
         from . import browser
         allow_local = server_access_on() and user.get("id") == db.owner_id()
         return await browser.run(args, ws, ctx.get("chat_id") or 0, allow_local)
+    if name == "search_chats":
+        return search_chats(user, args.get("query", ""), (ctx or {}).get("chat_id")), {"query": (args.get("query") or "")[:200]}
+    if name == "search_code":
+        from . import codeindex
+        mode = args.get("mode") if args.get("mode") in ("auto", "exact", "semantic") else "auto"
+        out = await codeindex.search(ws, args.get("query", ""), mode)
+        return out[:16000], {"query": (args.get("query") or "")[:200], "mode": mode}
     if name == "check_code":
         from . import checks
         files = [safe_rel(ws, p.strip()) for p in str(args.get("paths") or "").split(",") if p.strip()]

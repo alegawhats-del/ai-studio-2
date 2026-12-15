@@ -395,6 +395,22 @@ async def chats(u=Depends(current_user)):
     return db.list_chats(u["id"])
 
 
+CHAT_OPT_KEYS = ("agent", "think", "style", "route", "web")
+
+
+def save_chat_opts(chat_id: int, opts: dict):
+    """Режим ответа (агент, мышление, стиль, модель) у каждого чата свой: запоминаем последний выбранный."""
+    keep = {k: opts[k] for k in CHAT_OPT_KEYS if k in (opts or {}) and isinstance(opts[k], (str, bool, int))}
+    db.ex("UPDATE chats SET opts=? WHERE id=?", (json.dumps(keep, ensure_ascii=False), chat_id))
+
+
+@app.put("/api/chats/{chat_id}/opts")
+async def put_chat_opts(chat_id: int, data: dict, u=Depends(current_user)):
+    _own_chat(chat_id, u)
+    save_chat_opts(chat_id, data)
+    return {"ok": True}
+
+
 @app.post("/api/chats")
 async def new_chat(data: ChatIn, u=Depends(current_user)):
     if data.project_id and not db.get_project(data.project_id, u["id"]):
@@ -986,6 +1002,8 @@ async def send(chat_id: int, data: SendIn, u=Depends(current_user)):
     content = _validate_send(chat, data, u)
     if chat_busy(chat_id):
         raise HTTPException(409, "В этом чате модель ещё отвечает. Сообщение можно поставить в очередь.")
+    if data.mode == "text":
+        save_chat_opts(chat_id, data.options or {})
     um = _save_user_message(chat, data, u, content)
     return await _reply(chat, u, um)
 

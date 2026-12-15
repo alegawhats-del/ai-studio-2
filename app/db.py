@@ -99,7 +99,7 @@ def _migrate():
                   ("last_seen", "REAL NOT NULL DEFAULT 0"), ("admin_rules", "TEXT NOT NULL DEFAULT ''")],
         "messages": [("parts", "TEXT NOT NULL DEFAULT '[]'"), ("trace", "TEXT NOT NULL DEFAULT '[]'"),
                      ("rating", "INTEGER NOT NULL DEFAULT 0"), ("ideal", "TEXT NOT NULL DEFAULT ''"), ("rated_by", "INTEGER")],
-        "chats": [("summary", "TEXT NOT NULL DEFAULT ''"), ("summary_upto", "INTEGER NOT NULL DEFAULT 0"),
+        "chats": [("opts", "TEXT NOT NULL DEFAULT ''"), ("summary", "TEXT NOT NULL DEFAULT ''"), ("summary_upto", "INTEGER NOT NULL DEFAULT 0"),
                   ("project_id", "INTEGER"), ("plan", "TEXT NOT NULL DEFAULT '[]'"), ("notes", "TEXT NOT NULL DEFAULT ''"),
                   ("repo", "TEXT NOT NULL DEFAULT ''"), ("queue", "TEXT NOT NULL DEFAULT '[]'"),
                   ("always_allow", "INTEGER NOT NULL DEFAULT 0"), ("pinned", "REAL NOT NULL DEFAULT 0")],
@@ -296,7 +296,7 @@ def delete_session(token: str):
 
 def list_chats(user_id: int):
     return q(
-        "SELECT c.id,c.title,c.created,c.updated,c.project_id,c.repo,c.always_allow,c.pinned,json_array_length(c.queue) queued,"
+        "SELECT c.id,c.title,c.created,c.updated,c.project_id,c.repo,c.always_allow,c.pinned,c.opts,json_array_length(c.queue) queued,"
         "EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.role='assistant' AND m.status IN ('queued','running')) busy,"
         "EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.status='awaiting') awaiting,"
         "(SELECT MAX(m.updated) FROM messages m WHERE m.chat_id=c.id AND m.role='assistant' AND m.status IN ('done','error','awaiting')) last_reply,"

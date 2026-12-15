@@ -1,0 +1,52 @@
+# SearXNG для AI Studio: только для своих, JSON-ответы для модели, без лимитов и прокси картинок
+use_default_settings: true
+
+general:
+  instance_name: "AI Studio search"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  bind_address: "127.0.0.1"
+  port: __PORT__
+  secret_key: "__SECRET__"
+  limiter: false
+  image_proxy: false
+  public_instance: false
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  pool_connections: 100
+  pool_maxsize: 20
+
+# Поисковики, которые обычно отвечают с серверов в датацентре. Google и Bing тоже включены по умолчанию,
+# но с адресов датацентра часто получают капчу — тогда результаты дадут остальные.
+engines:
+  - name: brave
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackexchange
+    disabled: false
+  - name: pypi
+    disabled: false
+  - name: npm
+    disabled: false
+  - name: docker hub
+    disabled: false
+  - name: arxiv
+    disabled: false

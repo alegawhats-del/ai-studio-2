@@ -690,14 +690,23 @@ def work_state(chat_id: int, ws_files: list) -> str:
     """Меняющееся состояние работы: время, файлы, план, заметки. Идёт в конец последнего сообщения, а не в начало
     чата: так история остаётся неизменной, и сервер модели не перечитывает её с нуля после каждого шага плана."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    chat = db.q1("SELECT project_id FROM chats WHERE id=?", (chat_id,)) or {}
+    chat = db.q1("SELECT * FROM chats WHERE id=?", (chat_id,)) or {}
     if chat.get("project_id"):
         p = db.get_project(chat["project_id"]) or {}
         plan, notes = p.get("plan") or [], p.get("notes") or ""
     else:
         plan, notes = db.chat_plan_notes(chat_id)
     lines = [f"Время UTC {now.strftime('%H:%M')}."]
-    if ws_files:
+    cmap = ""
+    if ws_files and chat:
+        try:
+            from . import codeindex
+            cmap = codeindex.repo_map(tools.chat_ws(chat))
+        except Exception:  # noqa: BLE001
+            cmap = ""
+    if cmap:
+        lines.append("Карта кода рабочей папки (файл → классы и функции, :номер строки). Ищи нужное через search_code, читай через read_file:\n" + cmap)
+    elif ws_files:
         lines.append("В рабочей папке: " + ", ".join(f["path"] for f in ws_files[:40]) + (f" и ещё {len(ws_files) - 40}" if len(ws_files) > 40 else ""))
     if plan:
         lines.append("Текущий план:\n" + "\n".join(f"{i + 1}. {PLAN_MARK.get(x['status'], '[ ]')} {x['text']}" for i, x in enumerate(plan)))
