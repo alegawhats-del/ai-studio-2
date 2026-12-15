@@ -634,17 +634,23 @@ function setQueue(items, busy) {
     now.title = q.mode === "text" && !q.files ? "Передать прямо в текущий ответ: модель учтёт на следующем шаге" : "Прервать текущий ответ и отправить это первым";
     now.onclick = async () => {
       now.disabled = true;
-      try {
-        const r = await api(`/api/chats/${state.chatId}/queue/${i}/now`, { method: "POST" });
-        setQueue(r.queue);
-        if (r.how === "injected") toast("Передал модели: учтёт на следующем шаге");
-        else if (r.how === "restarted") { toast("Остановил текущий ответ, отправляю это"); setTimeout(() => openChat(state.chatId), 1500); }
-        else setTimeout(() => openChat(state.chatId), 700);
-      } catch (e) { toast(e.message, true); now.disabled = false; }
+      if (!(await sendQueuedNow(state.chatId, i))) now.disabled = false;
     };
     row.append(el("span", "qn", String(i + 1)), t, now, x);
     bar.appendChild(row);
   });
+}
+
+// отправить сообщение из очереди сразу: текст уходит прямо в идущий ответ, с файлами — прерывает его и идёт первым
+async function sendQueuedNow(chatId, i) {
+  try {
+    const r = await api(`/api/chats/${chatId}/queue/${i}/now`, { method: "POST" });
+    setQueue(r.queue);
+    if (r.how === "injected") toast("Передал модели вне очереди: учтёт на следующем шаге");
+    else if (r.how === "restarted") { toast("Остановил текущий ответ, отправляю это"); setTimeout(() => openChat(chatId), 1500); }
+    else setTimeout(() => openChat(chatId), 700);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
 }
 
 /* ============ план и проект ============ */
@@ -1667,7 +1673,16 @@ function updateSendBtn() {
   const queue = state.busy && input.value.trim();
   s.classList.toggle("queue-mode", !!queue);
   s.innerHTML = icon(queue ? "plus" : state.busy ? "stop" : "up");
-  s.title = queue ? "Поставить в очередь" : state.busy ? "Остановить" : "Отправить";
+  s.title = queue ? "Поставить в очередь (Enter)" : state.busy ? "Остановить" : "Отправить";
+  let nb = $("#sendNowBtn");
+  if (!nb) {
+    nb = el("button", "btn btn-sm send-now"); nb.id = "sendNowBtn"; nb.type = "button";
+    nb.innerHTML = icon("up") + "Сейчас";
+    nb.title = "Отправить вне очереди (Ctrl+Enter): текст модель учтёт прямо в текущем ответе";
+    nb.onclick = () => send(true);
+    s.parentNode.insertBefore(nb, s);
+  }
+  nb.hidden = !queue;
   s.setAttribute("aria-label", s.title);
 }
 function setBusy(b) {
@@ -2302,6 +2317,8 @@ input.addEventListener("input", autosize);
 input.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   // Enter отправляет (или ставит в очередь), Shift+Enter — новая строка. На телефоне Enter — новая строка, Ctrl+Enter — отправить
+  // пока модель отвечает: Ctrl/Cmd+Enter — отправить вне очереди, сразу
+  if (state.busy && (e.ctrlKey || e.metaKey) && (input.value.trim() || state.attachments.length)) { e.preventDefault(); send(true); return; }
   if ((!e.shiftKey && !coarse) || e.ctrlKey || e.metaKey) { e.preventDefault(); onSendClick(); }
 });
 
@@ -2422,7 +2439,7 @@ async function ensureChat() {
 function onSendClick() { if (state.busy && !input.value.trim() && !state.attachments.length) stopReply(); else send(); }
 $("#sendBtn").onclick = onSendClick;
 
-async function send() {
+async function send(now = false) {
   if (state.attachments.some((a) => a.loading)) return toast("Файл ещё загружается");
   setTimeout(maybeAskNotify, 1500);
   const content = input.value.trim();
@@ -2445,6 +2462,7 @@ async function send() {
       state.repoDirty = false; state.pendingRepo = "";
       setQueue(r.queue);
       if (r.started) setTimeout(() => { if (state.chatId === chatId) openChat(chatId); }, 700);
+      else if (now && r.queue.length) await sendQueuedNow(chatId, r.queue.length - 1);
       else toast(r.queue.length > 1 ? `В очереди: ${r.queue.length}` : "Поставлено в очередь, модель возьмёт после текущего ответа");
     } catch (e) { toast(e.message, true); }
   };

@@ -240,3 +240,7 @@ a.chat-item.active:visited { color: var(--text-strong); }
 .conn-bar b { font-variant-numeric: tabular-nums; }
 @keyframes conn-blink { 50% { opacity: .25; } }
 body.offline .msg .step .spin, body.offline .live-status { opacity: .45; }
+
+/* «Сейчас» — отправить вне очереди, пока модель отвечает */
+.send-now { margin-right: 6px; border-color: var(--agent, #C6F24E); color: var(--agent, #C6F24E); }
+.send-now[hidden] { display: none; }
