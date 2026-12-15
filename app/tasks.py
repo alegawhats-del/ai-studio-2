@@ -32,6 +32,20 @@ CREATE TABLE IF NOT EXISTS tasks(
   finished REAL NOT NULL DEFAULT 0
 )""")
 db.ex("CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, status, position)")
+_cols = {r["name"] for r in db.q("PRAGMA table_info(tasks)")}
+if "attempts" not in _cols:
+    db.ex("ALTER TABLE tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+if "resume" not in _cols:
+    db.ex("ALTER TABLE tasks ADD COLUMN resume INTEGER NOT NULL DEFAULT 0")
+
+MAX_RESUMES = 3
+RESUME_PROMPT = (
+    "[Студия перезапускалась, и работа над этой задачей оборвалась. Продолжи с того места, где остановился: "
+    "сначала посмотри, что уже сделано (файлы в рабочей папке, план, заметки, журнал), ничего не делай заново "
+    "и доведи задачу до конца. В конце — отчёт по всей задаче.]"
+)
+TRANSIENT = ("Ответ прерван", "студия на сервере перезапускалась", "недоступна", "Connection", "connect", "ошибкой 50", "ошибкой 502",
+             "ошибкой 503", "Timeout", "timed out", "ReadError", "RemoteProtocolError")
 
 STATUSES = ("pending", "running", "done", "error", "blocked", "stopped")
 
@@ -162,14 +176,23 @@ def _finalize(t):
     status = {"done": "done", "awaiting": "blocked", "error": "error"}.get(m["status"], "done")
     if stopped:
         status = "stopped"
+    # оборвалось из-за перезапуска или сбоя связи с моделью: продолжаем в том же чате, а не сдаёмся
+    if status == "error" and (t["attempts"] or 0) < MAX_RESUMES and any(x in (m["error"] or "") for x in TRANSIENT):
+        from . import tools as _tools
+        if _tools.cfg("resume_after_restart") != "0":
+            top = (db.q1("SELECT MIN(position) AS p FROM tasks WHERE user_id=? AND status='pending'", (t["user_id"],)) or {}).get("p")
+            db.ex("UPDATE tasks SET status='pending', resume=1, attempts=attempts+1, error=?, position=? WHERE id=?",
+                  ("Прервано, продолжу с того же места: " + (m["error"] or "")[:200], (top - 1) if top is not None else 0, t["id"]))
+            return True
     err = (m["error"] or "") if status == "error" else ("Модель ждёт твоего разрешения или ответа — открой чат задачи" if status == "blocked" else "")
     db.ex("UPDATE tasks SET status=?, report=?, files=?, error=?, finished=? WHERE id=?",
           (status, report, json.dumps(files, ensure_ascii=False), err[:2000], time.time(), t["id"]))
     return True
 
 
-async def loop(start_task):
-    """Фоновый цикл: дописывает отчёты закончившимся задачам и запускает следующие. start_task(task) -> chat_id."""
+async def loop(start_task, ready=None):
+    """Фоновый цикл: дописывает отчёты закончившимся задачам и запускает следующие. start_task(task) -> chat_id.
+    ready() — модели запущены; пока нет (сервер только поднялся, модели грузятся), новые задачи не берём."""
     # задачи, которые шли в момент перезапуска студии, закрываются по своим чатам
     while True:
         try:
@@ -180,6 +203,9 @@ async def loop(start_task):
                     db.ex("UPDATE tasks SET status='error', error='Чат задачи не создан', finished=? WHERE id=?", (time.time(), t["id"]))
                     continue
                 _finalize(t)
+            if ready and db.q1("SELECT 1 FROM tasks WHERE status='pending'") and not await ready():
+                await asyncio.sleep(4)
+                continue
             for r in db.q("SELECT DISTINCT user_id FROM tasks WHERE status='pending'"):
                 uid = r["user_id"]
                 if paused(uid) or db.q1("SELECT 1 FROM tasks WHERE user_id=? AND status='running'", (uid,)):
@@ -187,7 +213,7 @@ async def loop(start_task):
                 t = db.q1("SELECT * FROM tasks WHERE user_id=? AND status='pending' ORDER BY position LIMIT 1", (uid,))
                 if not t:
                     continue
-                db.ex("UPDATE tasks SET status='running', started=? WHERE id=?", (time.time(), t["id"]))
+                db.ex("UPDATE tasks SET status='running', started=CASE WHEN started>0 AND resume=1 THEN started ELSE ? END WHERE id=?", (time.time(), t["id"]))
                 try:
                     chat_id = await start_task(dict(t))
                     db.ex("UPDATE tasks SET chat_id=? WHERE id=?", (chat_id, t["id"]))

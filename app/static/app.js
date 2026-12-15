@@ -4051,7 +4051,7 @@ async function renderNet(body) {
   f.appendChild(field("Ключ Brave Search", brave));
   f.appendChild(field("Ключ Tavily", tav));
   f.appendChild(field("Адрес SearXNG", sx));
-  const toggles = { auto_check: s.auto_check !== "0", browser: s.browser !== "0", auto_memory: s.auto_memory !== "0" };
+  const toggles = { auto_check: s.auto_check !== "0", browser: s.browser !== "0", auto_memory: s.auto_memory !== "0", resume_after_restart: s.resume_after_restart !== "0" };
   const tg = (key, title, hint) => {
     const box = el("div", "access-row neutral");
     const t = el("div", "access-txt");
@@ -4064,6 +4064,7 @@ async function renderNet(body) {
   f.appendChild(el("h3", "form-h", "Агент"));
   tg("auto_memory", "Автопамять", "После ответа модель сама откладывает важное (предпочтения, решения, факты о проекте) в личную память или память проекта. Секреты не сохраняет. Сохранённое видно под ответом строкой «Запомнил» и в Настройках.");
   tg("auto_check", "Автопроверка кода", "Когда агент закончил и менял файлы, студия сама гоняет быстрые проверки (синтаксис, ruff по ошибкам, тесты, tsc/eslint, если есть в проекте) и даёт исправить. От модели не зависит.");
+  tg("resume_after_restart", "Продолжать после перезапуска", "Если сервер или студия перезапустились посреди работы, студия дождётся моделей и сама продолжит прерванные ответы и задачи с того места, где они остановились.");
   tg("browser", "Браузер для агента", s.browser_engine ? `Настоящий Firefox без окна (${s.browser_engine}): открывать сайты, кликать, заполнять формы, делать скриншоты.` : "Браузер не установлен: ./install.sh browser");
   const sys = el("textarea", "field"); sys.rows = 4; sys.value = s.system_prompt; sys.placeholder = s.default_system_prompt;
   f.appendChild(field("Общие инструкции для текстовой модели", sys, "Действуют для всех пользователей. Пусто — стандартные."));

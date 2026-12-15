@@ -280,6 +280,35 @@ case "${1:-all}" in
   tools)
     step_tools
     ;;
+  autostart)
+    # запуск студии при включении сервера — только по явной команде
+    LINE="cd $ROOT && bash start.sh >> $ROOT/logs/boot.log 2>&1"
+    if pidof systemd >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
+      cat > /etc/systemd/system/ai-studio.service <<UNIT
+[Unit]
+Description=AI Studio 2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=$ROOT
+ExecStart=/bin/bash $ROOT/start.sh
+ExecStop=$ROOT/venv/bin/supervisorctl -c $ROOT/supervisord.conf shutdown
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      systemctl daemon-reload && systemctl enable ai-studio.service
+      ok "Автозапуск включён: студия поднимется сама после перезагрузки сервера (служба ai-studio)."
+    else
+      warn "На этом сервере нет systemd (контейнер, например Vast). Автозапуск задаётся в панели хостинга."
+      echo "  Vast: Instances → у инстанса меню ⋮ → Edit → поле On-start Script — добавь строку:"
+      echo "    $LINE"
+      echo "  Другой хостинг-контейнер: ту же строку в его скрипт запуска (entrypoint / on-start)."
+    fi
+    ;;
   redo)
     [ -n "${2:-}" ] || die "Укажи шаг: net apt app tools browser llama cloudflared admin sandbox"
     rm -f "$ROOT/.done/$2"

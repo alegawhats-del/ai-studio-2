@@ -29,7 +29,10 @@ ASSET_VERSION = str(int(time.time()))
 def _close_interrupted():
     """Ответы, которые шли в момент перезапуска студии: ход работы оборван. Помечаем честно —
     шаги «выполняется» становятся «прервано», а ответ — ошибкой с подсказкой, как продолжить."""
-    note = "Ответ прерван: студия на сервере перезапускалась. Напиши «продолжай» — агент посмотрит, что уже сделано, и продолжит."
+    note = "Ответ прерван: студия на сервере перезапускалась. Работа продолжится сама, как только модели снова запустятся."
+    if tools.cfg("resume_after_restart") == "0":
+        note = "Ответ прерван: студия на сервере перезапускалась. Напиши «продолжай» — агент посмотрит, что уже сделано, и продолжит."
+    out = []
     for m in db.q("SELECT id, parts FROM messages WHERE mode='text' AND status='running'"):
         try:
             parts = json.loads(m["parts"] or "[]")
@@ -41,19 +44,58 @@ def _close_interrupted():
                 p["error"] = "прервано перезапуском студии"
         db.ex("UPDATE messages SET status='error', error=?, parts=?, updated=? WHERE id=?",
               (note, json.dumps(parts, ensure_ascii=False), time.time(), m["id"]))
+        out.append(m["id"])
+    return out
+
+
+async def _models_ready() -> bool:
+    if not await llm.health("architect"):
+        return False
+    return (not llm.SPLIT) or await llm.health("agent")
+
+
+RESUME_CHAT = ("Продолжай с того места, где остановился: студия перезапускалась посреди твоего ответа. "
+               "Сначала посмотри, что уже сделано (файлы, план, заметки), ничего не повторяй и доведи дело до конца.")
+
+
+async def _resume_chats(mids: list):
+    """После перезапуска: дождаться моделей и продолжить оборванные ответы в обычных чатах (задачи продолжает свой цикл)."""
+    if not mids or tools.cfg("resume_after_restart") == "0":
+        return
+    for _ in range(360):  # до 30 минут: после перезагрузки сервера модели грузятся не сразу
+        if await _models_ready():
+            break
+        await asyncio.sleep(5)
+    else:
+        log.warning("resume: модели так и не поднялись, прерванные ответы не продолжены")
+        return
+    task_chats = {r["chat_id"] for r in db.q("SELECT chat_id FROM tasks WHERE chat_id IS NOT NULL")}
+    seen = set()
+    for mid in mids:
+        m = db.get_message(mid)
+        if not m or m["chat_id"] in task_chats or m["chat_id"] in seen:
+            continue
+        seen.add(m["chat_id"])
+        opts = {k: v for k, v in (m["options"] or {}).items() if k in ("agent", "route", "style", "think", "repo")}
+        items = db.get_queue(m["chat_id"])
+        db.set_queue(m["chat_id"], [{"mode": "text", "content": RESUME_CHAT, "attachments": [], "options": opts, "t": time.time()}] + items)
+        _resume_after_stop.add(m["chat_id"])
+        asyncio.create_task(_dequeue(m["chat_id"]))
 
 
 @asynccontextmanager
 async def lifespan(app):
-    _close_interrupted()
+    interrupted = _close_interrupted()
     comfy.resume_jobs()
     cloud.start()
     wd = asyncio.create_task(_queue_watchdog())
-    tk = asyncio.create_task(tasks.loop(_start_task))
+    tk = asyncio.create_task(tasks.loop(_start_task, _models_ready))
+    rs = asyncio.create_task(_resume_chats(interrupted))
     bk = asyncio.create_task(backup.auto_loop())
     yield
     wd.cancel()
     tk.cancel()
+    rs.cancel()
     bk.cancel()
     await mcp.shutdown()
 
@@ -1080,6 +1122,15 @@ async def _start_task(t: dict) -> int:
     project_id = t.get("project_id")
     if project_id and not db.get_project(project_id, u["id"]):
         project_id = None
+    if t.get("resume") and t.get("chat_id") and db.get_chat_any(t["chat_id"]):
+        # продолжение после перезапуска: тот же чат, та же рабочая папка, история и план на месте
+        cid = t["chat_id"]
+        db.ex("UPDATE tasks SET resume=0 WHERE id=?", (t["id"],))
+        chat = db.get_chat_any(cid)
+        data = SendIn(mode="text", content=tasks.RESUME_PROMPT, options={"agent": True})
+        um = _save_user_message(chat, data, u, _validate_send(chat, data, u))
+        await _reply(chat, u, um)
+        return cid
     title = "Задача: " + ((t["text"].strip().splitlines() or ["без названия"])[0])[:100]
     cid = db.create_chat(u["id"], title, project_id)
     if t.get("auto_approve"):
