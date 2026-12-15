@@ -244,7 +244,9 @@ $("#loginForm").onsubmit = async (e) => {
 $("#logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); location.reload(); };
 
 let statusTimer = 0;
+let facesMounted = false;
 async function showApp() {
+  if (window.Face && !facesMounted) { facesMounted = true; Face.mount($("#faceTop")); Face.mount($("#faceHero"), { size: 170 }); }
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#meName").textContent = state.me.username;
@@ -1589,9 +1591,22 @@ function updateSendBtn() {
 function setBusy(b) {
   const was = state.busy;
   state.busy = b;
+  if (window.Face) { if (b) Face.set("think"); else if (["think", "work", "talk"].includes(Face.state)) Face.set("idle"); }
   if (was && !b && state.plan.length) setTimeout(() => { if (!state.busy) setPlan(state.plan); }, 1200);
   $("#composer").classList.toggle("busy", b);
   updateSendBtn();
+}
+
+// мимика по событиям ответа: думает, работает инструментом, ждёт разрешения, запомнил, проверка нашла ошибки
+function faceForPart(p) {
+  if (!window.Face || !p) return;
+  if (p.type === "reasoning" && !p.ms) return Face.set("think");
+  if (p.type !== "tool") return;
+  if (p.status === "pending") return Face.set("ask");
+  if (p.status === "running" || p.status === "queued") return Face.set("work");
+  if (p.name === "remember" && p.status === "done") return Face.pulse("wink", 1300);
+  if (p.name === "auto_check" && p.status === "error") return Face.pulse("angry", 1800);
+  if (p.status === "error") return Face.pulse("sad", 1200);
 }
 
 async function consumeStream(resp, ctx = {}) {
@@ -1665,9 +1680,11 @@ async function consumeStream(resp, ctx = {}) {
         if (ev.type === "error") toast(ev.error, true);
       } else if (ev.type === "part") {
         setPart(ev.index, ev.part);
+        faceForPart(ev.part);
       } else if (ev.type === "delta") {
         const p = msg.parts[ev.index];
         if (p) { p.text = (p.text || "") + ev.text; dirty.add(ev.index); if (!raf) raf = requestAnimationFrame(draw); bumpUsage(ev.text.length); }
+        if (p && window.Face) { if (p.type === "text") Face.talk(); else if (p.type === "reasoning" && Face.state !== "think") Face.set("think"); }
       } else if (ev.type === "status") {
         setLiveStatus(wrap, ev.text);
       } else if (ev.type === "usage") {
@@ -1679,6 +1696,11 @@ async function consumeStream(resp, ctx = {}) {
         final = ev.message || msg;
         setLiveStatus(wrap, "");
         fillAssistant(wrap, final);
+        if (window.Face) {
+          if (ev.type === "awaiting") Face.set("ask");
+          else if (ev.type === "error") { Face.set("idle"); Face.pulse("sad", 3000); }
+          else Face.react((final.parts || []).filter((x) => x.type === "text").map((x) => x.text).join("\n") || final.content || "");
+        }
         if (ev.type === "error" && ev.error) toast(ev.error, true);
         scrollBottom();
       }
