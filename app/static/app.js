@@ -2268,7 +2268,7 @@ function renderOpts() {
   if (state.mode === "text") {
     // в проекте агент работает всегда, кнопка там была бы лишь неактивной подсказкой — не показываем
     if (!inProjectNow()) box.append(toggleChip("agent", "Агент", "terminal", "Файлы, GitHub и запуск команд с твоего разрешения"));
-    if (state.opts.agent || inProjectNow()) box.appendChild(repoChip());
+    box.appendChild(repoChip());  // репозиторий можно выбрать и в обычном чате, без агента
     box.appendChild(tuneChip());
   } else if (state.mode === "image") {
     box.append(

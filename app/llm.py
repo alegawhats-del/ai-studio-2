@@ -776,7 +776,8 @@ def identity_line(role_name: str = "architect") -> str:
     )
 
 
-def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, style: str = "", summary: str = "", work: str = "", role_name: str = "architect") -> str:
+def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, style: str = "", summary: str = "", work: str = "", role_name: str = "architect",
+                  repo: bool = False) -> str:
     base = tools.cfg("system_prompt").strip() or DEFAULT_SYSTEM
     now = datetime.datetime.now(datetime.timezone.utc)
     # в начале только неизменное в течение дня: так сервер модели не перечитывает весь чат заново на каждом сообщении
@@ -792,6 +793,15 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         )
     else:
         lines.append("Доступа в интернет в этом сообщении нет. Если нужны свежие данные, скажи пользователю включить «Интернет».")
+    if repo and not agent:
+        lines.append(
+            "Это обычный чат, но пользователь выбрал для него репозиторий GitHub: работай с ним. Инструменты: github_clone, github_pull, "
+            "list_files, read_file, search_code, check_code, write_file, share_files"
+            + (", github_push" if tools.gh_can_push(user) else "")
+            + ". Изучай код через search_code и read_file, отвечай на вопросы по нему со ссылками на файл и строку. "
+            "Правки вноси через write_file с полным содержимым файла (пользователь подтверждает), отправляй на GitHub через github_push, "
+            "только когда пользователь попросил. Запускать команды в этом режиме нельзя: если нужен запуск, скажи включить «Агент»."
+        )
     if agent:
         lines.append(
             "У тебя есть рабочая папка. Инструменты: list_files, read_file, write_file, delete_file, share_files, update_plan, write_notes"
@@ -899,18 +909,19 @@ def _user_content(m, user_id: int, current: bool, ws: str):
 
 def build_messages(chat_id: int, user: dict, current_mid: int, opts: dict, can_exec: bool, ws: str, role_name: str = "architect"):
     web, agent = True, bool(opts.get("agent"))
+    repo_on = not agent and bool(tools.chat_repo(chat_id))  # обычный чат, но с репозиторием
     msgs = _history(chat_id, current_mid)[-HISTORY_LIMIT:]
     summary, _ = db.chat_summary(chat_id)
-    ws_files = tools.list_files(ws) if agent else []
-    work = work_block(chat_id, user) if agent else ""
+    ws_files = tools.list_files(ws) if agent or repo_on else []
+    work = work_block(chat_id, user) if agent or repo_on else ""
     if opts.get("think") == "deep":
         work = (work + "\n\n" if work else "") + THINK_DEEP
-    out = [{"role": "system", "content": system_prompt(user, web, agent, can_exec, ws_files, opts.get("style", ""), summary, work, role_name)}]
+    out = [{"role": "system", "content": system_prompt(user, web, agent, can_exec, ws_files, opts.get("style", ""), summary, work, role_name, repo=repo_on)}]
     for m in msgs:
         if m["role"] == "user":
             content = _user_content(m, user["id"], m["id"] == current_mid, ws)
             if m["id"] == current_mid:
-                state = work_state(chat_id, ws_files) if agent else "Время UTC " + datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M") + "."
+                state = work_state(chat_id, ws_files) if agent or repo_on else "Время UTC " + datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M") + "."
                 content = _append_text(content, "\n\n[Служебная справка, не от пользователя: " + state + "]")
             out.append({"role": "user", "content": content})
         elif m["role"] == "assistant":

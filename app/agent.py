@@ -219,6 +219,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
     if tctx["project_id"]:
         opts = dict(opts, agent=True)
     agent_on = bool(opts.get("agent"))
+    repo_on = not agent_on and bool(tools.chat_repo(chat_id))  # обычный чат с выбранным репозиторием
     can_exec = bool(user.get("is_admin") or user.get("can_exec")) and tools.sandbox_ready()
     ws = tools.chat_ws(chat)
     full_user = db.q1("SELECT id,username,is_admin,can_exec,instructions,admin_rules,github_token,github_repos FROM users WHERE id=?", (user["id"],)) or user
@@ -229,7 +230,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                  "image_gen": bool(comfy.choose_slot("image", 0)),
                  "video": bool(comfy.choose_slot("video", 0) or comfy.choose_slot("video", 1))}
     tool_defs = tools.schemas(web, agent_on, can_exec, github=tools.gh_can_push(full_user), owner=is_owner,
-                              self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]))
+                              self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]), repo=repo_on)
     if agent_on:
         try:
             tool_defs += await mcp.tool_defs(full_user)
@@ -356,7 +357,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
         repo = ((db.q1("SELECT repo FROM chats WHERE id=?", (chat_id,)) or {}).get("repo") or "").strip()
         if tctx["project_id"]:
             repo = ((db.get_project(tctx["project_id"]) or {}).get("repo") or "").strip() or repo
-        if repo and agent_on and not trace and tools.sandbox_ready() and not os.path.isdir(os.path.join(ws, repo.split("/")[-1])):
+        if repo and (agent_on or repo_on) and not trace and tools.sandbox_ready() and not os.path.isdir(os.path.join(ws, repo.split("/")[-1])):
             yield {"type": "status", "text": f"Клонирую {repo}"}
             part = {"type": "tool", "id": "call_" + uuid.uuid4().hex[:12], "name": "github_clone", "args": {"repo": repo}, "status": "running"}
             parts.append(part)

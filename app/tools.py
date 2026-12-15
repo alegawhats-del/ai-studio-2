@@ -1012,8 +1012,31 @@ async def server_command(user: dict, command: str, timeout: int = 120) -> tuple:
     return r
 
 
+# Обычный чат без агента, но с выбранным репозиторием: модель читает, ищет и правит код репозитория и отправляет на GitHub.
+# Запуск команд, картинки и прочие инструменты агента остаются только в режиме агента.
+REPO_TOOLS = ("github_clone", "github_pull", "github_push", "list_files", "read_file", "search_code", "check_code",
+              "write_file", "share_files", "view_image", "update_plan", "write_notes")
+
+
+def chat_repo(chat_id: int) -> str:
+    """Репозиторий, выбранный для чата (или для его проекта)."""
+    c = db.q1("SELECT project_id, repo FROM chats WHERE id=?", (chat_id,)) or {}
+    p = db.get_project(c["project_id"]) if c.get("project_id") else None
+    return ((p or {}).get("repo") or c.get("repo") or "").strip()
+
+
 def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
-            project: bool = False):
+            project: bool = False, repo: bool = False):
+    t = _schemas(web, agent, can_exec, github, owner, self_repo, media, project)
+    if repo and not agent:
+        have = {x["function"]["name"] for x in t}
+        extra = _schemas(web, True, False, github, owner, self_repo, None, project)
+        t += [x for x in extra if x["function"]["name"] in REPO_TOOLS and x["function"]["name"] not in have]
+    return t
+
+
+def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
+             project: bool = False):
     scopes = ["personal"] + (["project"] if project else []) + (["shared"] if owner else [])
     t = [
         _fn("search_chats", "Поиск по прошлым чатам пользователя: что обсуждали, что решили, какой код или команду давали раньше. "
