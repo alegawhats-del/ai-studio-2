@@ -1684,7 +1684,7 @@ async function consumeStream(resp, ctx = {}) {
       } else if (ev.type === "delta") {
         const p = msg.parts[ev.index];
         if (p) { p.text = (p.text || "") + ev.text; dirty.add(ev.index); if (!raf) raf = requestAnimationFrame(draw); bumpUsage(ev.text.length); }
-        if (p && window.Face) { if (p.type === "text") Face.talk(); else if (p.type === "reasoning" && Face.state !== "think") Face.set("think"); }
+        if (p && window.Face) Face.feed(ev.text, p.type === "reasoning" ? "think" : "text");  // мимика в реальном времени по потоку
       } else if (ev.type === "status") {
         setLiveStatus(wrap, ev.text);
       } else if (ev.type === "usage") {
