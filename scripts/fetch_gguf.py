@@ -124,13 +124,37 @@ def cmd_get(role: str, repo: str, pattern: str):
     print(f"Готово. {role}: {first}" + (f"\n  зрение: {mmp}" if mmp else "") + (f"\n  ускорение MTP: {mtpp}" if mtpp else ""))
 
 
-def cmd_local(role: str, path: str):
+def _side_file(model: str, prefixes) -> str:
+    """Найти рядом с моделью файл зрения (mmproj) или MTP: в той же папке и во вложенных папках."""
+    found = set()
+    for m in {os.path.abspath(model), os.path.realpath(model)}:
+        d = os.path.dirname(m)
+        for base in (d, os.path.dirname(d)):  # папка модели и на уровень выше (папка роли)
+            for cur, _, files in os.walk(base):
+                if cur.count(os.sep) - base.count(os.sep) > 3:
+                    continue
+                for f in files:
+                    if f.lower().endswith(".gguf") and f.lower().startswith(prefixes):
+                        found.add(os.path.join(cur, f))
+    near = os.path.dirname(os.path.realpath(model))
+    # ближе к модели — лучше; для зрения предпочитаем f16/bf16
+    return min(found, key=lambda p: (not p.startswith(near), "f16" not in p.lower() and "bf16" not in p.lower(), len(p)), default="")
+
+
+def cmd_local(role: str, path: str, mmproj: str = ""):
     if role not in ROLES:
         sys.exit("Роль: architect, agent или embed")
     if not os.path.isfile(path):
         sys.exit(f"Нет файла {path}")
-    set_role(role, os.path.abspath(path))
+    if mmproj and not os.path.isfile(mmproj):
+        sys.exit(f"Нет файла зрения {mmproj}")
+    mm = os.path.abspath(mmproj) if mmproj else ("" if role == "embed" else _side_file(path, ("mmproj",)))
+    mtp = "" if role == "embed" else _side_file(path, ("mtp",))
+    set_role(role, os.path.abspath(path), mm, mtp)
     print(f"{role}: {os.path.abspath(path)}")
+    print(f"  зрение (mmproj): {mm or 'не найдено — модель не будет видеть картинки'}")
+    if mtp:
+        print(f"  ускорение (MTP): {mtp}")
 
 
 def cmd_show():
@@ -169,7 +193,7 @@ if __name__ == "__main__":
     if a[0] == "get" and len(a) >= 4:
         cmd_get(a[1], a[2], a[3])
     elif a[0] == "local" and len(a) >= 3:
-        cmd_local(a[1], a[2])
+        cmd_local(a[1], a[2], a[3] if len(a) > 3 else "")
     elif a[0] == "list" and len(a) >= 2:
         cmd_list(a[1])
     elif a[0] == "show":

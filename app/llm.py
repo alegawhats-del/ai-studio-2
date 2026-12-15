@@ -296,12 +296,38 @@ async def live_ctx(role_name: str = "architect") -> int:
         async with httpx.AsyncClient(timeout=4) as c:
             pr = (await c.get(f"{rl.url}/props")).json()
             n = int((pr.get("default_generation_settings") or {}).get("n_ctx") or 0)
+            mods = pr.get("modalities")
+            if isinstance(mods, dict):
+                cache["vision"] = bool(mods.get("vision"))
             if pr.get("model_path"):
                 cache["model"] = os.path.basename(str(pr["model_path"]))
     except Exception:  # noqa: BLE001
         pass
     cache.update(t=now, live=n)
     return n
+
+
+async def vision(role_name: str = "architect"):
+    """True/False — видит ли модель картинки (llama.cpp сообщает в /props); None — сервер не говорит."""
+    await live_ctx(role_name)
+    return _ctx_caches[role(role_name).name].get("vision")
+
+
+NO_VISION_NOTE = "[картинка: модель запущена без файла зрения (mmproj) и не видит изображения — скажи об этом пользователю, если картинка важна]"
+
+
+def strip_images(messages):
+    """Заменить картинки в сообщениях текстовой пометкой — для модели без зрения."""
+    out, changed = [], False
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
+            parts = [p if not (isinstance(p, dict) and p.get("type") == "image_url") else {"type": "text", "text": NO_VISION_NOTE} for p in c]
+            out.append(dict(m, content=parts))
+            changed = True
+        else:
+            out.append(m)
+    return out, changed
 
 
 async def ctx_size(role_name: str = "architect") -> int:
@@ -943,6 +969,8 @@ async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str 
             messages[0] = dict(messages[0], content=_append_text(messages[0]["content"], "\n\n" + THINK_TAGS))
         else:
             messages.insert(0, {"role": "system", "content": THINK_TAGS})
+    if await vision(rl.name) is False:
+        messages, _ = strip_images(messages)
     payload = {"model": rl.model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if think == "fast" or reasoning_mode() == "off":
         payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -965,10 +993,21 @@ async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str 
     native_seen = False
     answered = 0
     async with httpx.AsyncClient(timeout=timeout) as c:
-        async with c.stream("POST", f"{rl.url}/v1/chat/completions", json=payload) as r:
-            if r.status_code != 200:
-                body = (await r.aread()).decode(errors="ignore")[:600]
-                raise RuntimeError(f"Модель ответила ошибкой {r.status_code}: {body}")
+        stripped, has_img = strip_images(payload["messages"])
+        for attempt in (0, 1):
+            req = c.build_request("POST", f"{rl.url}/v1/chat/completions", json=payload)
+            r = await c.send(req, stream=True)
+            if r.status_code == 200:
+                break
+            body = (await r.aread()).decode(errors="ignore")[:600]
+            await r.aclose()
+            # модель без зрения (нет mmproj): повторяем один раз без картинок, а не падаем
+            if attempt == 0 and has_img and ("image input is not supported" in body or "mmproj" in body):
+                _ctx_caches[rl.name]["vision"] = False
+                payload["messages"] = stripped
+                continue
+            raise RuntimeError(f"Модель ответила ошибкой {r.status_code}: {body}")
+        try:
             async for line in r.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -1006,6 +1045,8 @@ async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str 
                             cur["arguments"] += fn["arguments"]
                     if ch.get("finish_reason"):
                         finish = ch["finish_reason"]
+        finally:
+            await r.aclose()
     for kind, piece in splitter.flush():
         if kind == "reasoning":
             splitter.think_text += piece
