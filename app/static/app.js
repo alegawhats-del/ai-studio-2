@@ -564,8 +564,7 @@ function selComment(sendNow) {
   window.getSelection().removeAllRanges();
   hideSelPop(true);
   if (sendNow && note) {
-    if (state.busy) return toast("Модель ещё отвечает. Комментарий в поле ввода, отправь после ответа");
-    return send();
+    return send();  // пока модель отвечает, send сам поставит в очередь
   }
   if (!note) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
   else toast("Добавлено в поле ввода");
@@ -1209,7 +1208,7 @@ const scroller = $("#scroller");
 function atBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90; }
 function scrollBottom(force) {
   if (force) state.follow = true;
-  if (state.follow) scroller.scrollTop = scroller.scrollHeight;
+  if (state.follow) { state.progScroll = performance.now(); scroller.scrollTop = scroller.scrollHeight; }
   $("#jump").hidden = state.follow || atBottom();
 }
 scroller.addEventListener("scroll", () => {
@@ -1297,8 +1296,8 @@ function renderUser(m) {
   return wrap;
 }
 
-function startEdit(wrap) {
-  if (state.busy) return toast("Сначала останови текущий ответ");
+async function startEdit(wrap) {
+  if (!(await stopFirst("изменить сообщение"))) return;
   const m = wrap._msg;
   const bubble = $(".bubble", wrap);
   if ($(".edit-box", wrap)) return;
@@ -1916,6 +1915,17 @@ function setLiveStatus(wrap, text) {
 function attachLive(mid) {
   return runReply((signal) => fetch(`/api/messages/${mid}/live`, { credentials: "same-origin", signal }), { userNode: true, attach: true });
 }
+// действие меняет то, над чем сейчас работает модель: спросить, остановить ответ и дождаться остановки
+async function stopFirst(what) {
+  if (!state.busy) return true;
+  const ok = await dialog({ text: `Модель сейчас отвечает. Остановить ответ и ${what}?`, ok: "Остановить и продолжить", danger: true });
+  if (!ok) return false;
+  stopReply();
+  for (let i = 0; i < 60 && state.busy; i++) await new Promise((r) => setTimeout(r, 150));
+  if (state.busy) { toast("Ответ ещё останавливается, попробуй через пару секунд", true); return false; }
+  return true;
+}
+
 async function stopReply() {
   const id = state.liveId;
   if (!id) { if (state.abort) state.abort.abort(); return; }
@@ -1933,7 +1943,7 @@ async function decide(mid, callId, approve, always = false) {
   }
 }
 async function regenerate(wrap) {
-  if (state.busy) return toast("Сначала останови текущий ответ");
+  if (!(await stopFirst("ответить заново"))) return;
   const id = wrap.dataset.id;
   const prev = wrap.previousElementSibling;
   if (prev && prev.classList.contains("msg")) removeAfter(prev); else wrap.remove();
@@ -2070,6 +2080,7 @@ function closePop() {
   setTimeout(() => pop.remove(), 120);
   anchor.setAttribute("aria-expanded", "false");
   if (onClose) onClose();
+  if (state.optsDirty) { state.optsDirty = false; setTimeout(renderOpts, 0); }
 }
 function placePop(pop, anchor) {
   pop.style.maxHeight = "";
@@ -2091,7 +2102,12 @@ function showPop(pop, anchor, onClose) {
 document.addEventListener("mousedown", (e) => { if (openPop && !openPop.pop.contains(e.target) && !openPop.anchor.contains(e.target)) closePop(); }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openPop) { e.stopPropagation(); const a = openPop.anchor; closePop(); a.focus(); } }, true);
 addEventListener("resize", () => closePop());
-document.addEventListener("scroll", (e) => { if (openPop && !openPop.pop.contains(e.target)) closePop(); }, true);
+document.addEventListener("scroll", (e) => {
+  if (!openPop || openPop.pop.contains(e.target)) return;
+  if (performance.now() - (state.progScroll || 0) < 250) return;  // это студия докрутила ответ, а не человек
+  const t = e.target === document ? document.documentElement : e.target;
+  if (t.contains && t.contains(openPop.anchor)) closePop();  // закрываем, только если кнопка меню уехала вместе с прокруткой
+}, true);
 
 function dropdown({ value = "", options, title = "", cls = "chip", onChange, label }) {
   const b = el("button", "dd " + cls);
@@ -2243,6 +2259,8 @@ function repoChip() {
   return s;
 }
 function renderOpts() {
+  // открыто меню из панели под полем ввода: не перерисовываем её под пальцем, обновим, когда меню закроется
+  if (openPop && $("#opts") && $("#opts").contains(openPop.anchor)) { state.optsDirty = true; return; }
   closeTune();
   const box = $("#opts");
   box.innerHTML = "";
@@ -2488,7 +2506,6 @@ async function send(now = false) {
 }
 
 function sendQuick(text) {
-  if (state.busy) return toast("Модель ещё отвечает");
   if (state.mode !== "text") setMode("text");
   input.value = text;
   autosize();
