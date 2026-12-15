@@ -160,8 +160,9 @@ def main():
             if rep is None or total > rep[0]:
                 rep = (total, r, name)
                 shutil.copy2(work, os.path.join(tmp, "best.db"))
-        if not rep:
-            sys.exit("Ничего не удалось прочитать. Исходный файл не тронут.")
+        if not rep or rep[0] == 0:
+            sys.exit("Ничего не удалось прочитать: повреждено оглавление базы. Исходный файл не тронут, data/studio.db не заменена.\n"
+                     "Дальше — глубокое восстановление: bash scripts/db_recover_deep.sh " + sys.argv[1])
         result = os.path.join(tmp, "best.db")
         print(f"\nЛучший перенос: {rep[2]}, строк всего {rep[0]}")
     ok, n = counts(result)
