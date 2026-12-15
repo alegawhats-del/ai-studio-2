@@ -277,3 +277,27 @@ body.offline .msg .step .spin, body.offline .live-status { opacity: .45; }
 .task-files { margin-top: 6px; font: 12px/1.5 ui-monospace, monospace; color: var(--text-3, #8a91a3); }
 .task-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .task-empty { padding: 18px 0; text-align: center; }
+
+/* светлая тема: код тёмным по светлому (подсветка как GitHub Light), и пока модель его пишет, и после */
+html[data-theme="light"] .code, html[data-theme="light"] .code pre, html[data-theme="light"] .code code,
+html[data-theme="light"] .hljs, html[data-theme="light"] .approve pre, html[data-theme="light"] .preview pre,
+html[data-theme="light"] .step-body pre { color: #1F2328; }
+html[data-theme="light"] .hljs { background: transparent; }
+html[data-theme="light"] .hljs-doctag, html[data-theme="light"] .hljs-keyword, html[data-theme="light"] .hljs-meta .hljs-keyword,
+html[data-theme="light"] .hljs-template-tag, html[data-theme="light"] .hljs-template-variable, html[data-theme="light"] .hljs-type,
+html[data-theme="light"] .hljs-variable.language_ { color: #CF222E; }
+html[data-theme="light"] .hljs-title, html[data-theme="light"] .hljs-title.class_, html[data-theme="light"] .hljs-title.class_.inherited__,
+html[data-theme="light"] .hljs-title.function_ { color: #8250DF; }
+html[data-theme="light"] .hljs-attr, html[data-theme="light"] .hljs-attribute, html[data-theme="light"] .hljs-literal, html[data-theme="light"] .hljs-meta,
+html[data-theme="light"] .hljs-number, html[data-theme="light"] .hljs-operator, html[data-theme="light"] .hljs-selector-attr,
+html[data-theme="light"] .hljs-selector-class, html[data-theme="light"] .hljs-selector-id, html[data-theme="light"] .hljs-variable { color: #0550AE; }
+html[data-theme="light"] .hljs-meta .hljs-string, html[data-theme="light"] .hljs-regexp, html[data-theme="light"] .hljs-string { color: #0A3069; }
+html[data-theme="light"] .hljs-built_in, html[data-theme="light"] .hljs-symbol { color: #953800; }
+html[data-theme="light"] .hljs-code, html[data-theme="light"] .hljs-comment, html[data-theme="light"] .hljs-formula { color: #6E7781; }
+html[data-theme="light"] .hljs-name, html[data-theme="light"] .hljs-quote, html[data-theme="light"] .hljs-selector-pseudo,
+html[data-theme="light"] .hljs-selector-tag { color: #116329; }
+html[data-theme="light"] .hljs-subst, html[data-theme="light"] .hljs-emphasis, html[data-theme="light"] .hljs-strong { color: #1F2328; }
+html[data-theme="light"] .hljs-section { color: #0550AE; }
+html[data-theme="light"] .hljs-bullet { color: #953800; }
+html[data-theme="light"] .hljs-addition { color: #116329; background-color: #DAFBE1; }
+html[data-theme="light"] .hljs-deletion { color: #82071E; background-color: #FFEBE9; }
