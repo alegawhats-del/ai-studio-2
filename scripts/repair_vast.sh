@@ -24,10 +24,10 @@ for d in "$STUDIO" "$NEST"; do
   fi
 done
 sleep 3
-pkill -f "ai-studio-2/supervisord.conf" 2>/dev/null || true
+pkill -f "ai-studio-2/venv/bin/supervisord" 2>/dev/null || true
 pkill -x llama-server 2>/dev/null || true
 for _ in $(seq 1 15); do pgrep -x llama-server >/dev/null || break; sleep 1; done
-pkill -9 -f "ai-studio-2/supervisord.conf" 2>/dev/null || true
+pkill -9 -f "ai-studio-2/venv/bin/supervisord" 2>/dev/null || true
 pkill -9 -x llama-server 2>/dev/null || true
 rm -f "$STUDIO/run/supervisor.sock" "$STUDIO/run/supervisord.pid"
 sleep 2
