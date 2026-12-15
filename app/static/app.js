@@ -305,6 +305,7 @@ $("#logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST
 let statusTimer = 0;
 let facesMounted = false;
 async function showApp() {
+  refreshTasksBadge();
   if (window.Face && !facesMounted) { facesMounted = true; Face.mount($("#faceTop")); Face.mount($("#faceHero"), { size: 170 }); }
   $("#login").hidden = true;
   $("#app").hidden = false;
@@ -2604,6 +2605,120 @@ async function refreshFilesCount() {
 }
 function openFiles() { if (!$("#doc").hidden) closeDoc(); $("#files").classList.add("open"); loadFiles(); }
 function closeFiles() { $("#files").classList.remove("open"); }
+/* ============ задачи: список, который студия выполняет по очереди сама ============ */
+const TASK_ST = { pending: ["ждёт", "t-wait"], running: ["в работе", "t-run"], done: ["готово", "t-done"], error: ["ошибка", "t-err"],
+  blocked: ["нужен ты", "t-block"], stopped: ["остановлена", "t-stop"] };
+let tasksTimer = 0, tasksData = null;
+function fmtDur(s) { s = Math.max(0, Math.round(s)); return s < 60 ? `${s} с` : s < 3600 ? `${Math.round(s / 60)} мин` : `${(s / 3600).toFixed(1)} ч`; }
+function setTasksBadge(c) {
+  const b = $("#tasksCount"); if (!b || !c) return;
+  const n = (c.pending || 0) + (c.running || 0);
+  const attention = (c.blocked || 0) + (c.error || 0);
+  b.hidden = !n && !attention;
+  b.textContent = n ? String(n) : "!";
+  b.classList.toggle("warn", !n && !!attention);
+}
+async function refreshTasksBadge() { try { const r = await api("/api/tasks"); tasksData = r; setTasksBadge(r.counts); } catch (_) {} }
+setInterval(() => { if (state.me && !document.hidden) refreshTasksBadge(); }, 20000);
+
+function openTasks() {
+  openSheet([{ id: "tasks", label: "Задачи", render: renderTasks }], "tasks");
+}
+async function renderTasks(body) {
+  clearTimeout(tasksTimer);
+  body.innerHTML = "";
+  body.classList.add("tasks-sheet");
+  const intro = el("p", "muted", "Накидай задачи — студия выполнит их по очереди сама, даже когда вкладка закрыта. Каждая задача идёт в своём чате в режиме агента, в конце — отчёт. Несколько задач за раз: раздели их пустой строкой.");
+  const form = el("div", "task-form");
+  const ta = el("textarea", "field"); ta.rows = 4; ta.placeholder = "Например: добавь в бота команду /stats с числом заявок за сегодня\n\nПотом: напиши тесты к авторизации";
+  const row = el("div", "task-form-row");
+  const projSel = el("select", "field");
+  projSel.append(new Option("Без проекта", ""));
+  for (const p of state.projects || []) projSel.append(new Option("Проект: " + p.name, p.id));
+  projSel.value = state.projectId || "";
+  const auto = el("label", "task-auto");
+  const cb = el("input"); cb.type = "checkbox"; cb.checked = true;
+  auto.append(cb, el("span", "", "Без подтверждений: создавать файлы и запускать команды в рабочей папке задачи без вопросов (иначе задача остановится и будет ждать тебя)"));
+  const add = el("button", "btn btn-accent", "Добавить в очередь");
+  add.onclick = async () => {
+    if (!ta.value.trim()) return ta.focus();
+    add.disabled = true;
+    try { tasksData = await api("/api/tasks", { json: { text: ta.value, project_id: projSel.value ? Number(projSel.value) : null, auto_approve: cb.checked } }); ta.value = ""; draw(); toast("Задачи в очереди: студия возьмёт их по порядку"); }
+    catch (e) { toast(e.message, true); }
+    add.disabled = false;
+  };
+  ta.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) add.click(); };
+  row.append(projSel, add);
+  form.append(ta, auto, row);
+  const head = el("div", "task-head");
+  const list = el("div", "task-list");
+  body.append(intro, form, head, list);
+
+  const act = async (path, opt) => { try { tasksData = await api(path, opt); draw(); } catch (e) { toast(e.message, true); } };
+  function draw() {
+    const d = tasksData || { tasks: [], counts: {}, paused: false };
+    setTasksBadge(d.counts);
+    head.innerHTML = "";
+    const c = d.counts || {};
+    head.append(el("span", "task-sum", `В очереди: ${c.pending || 0} · в работе: ${c.running || 0} · готово: ${c.done || 0}` + ((c.blocked || 0) + (c.error || 0) ? ` · нужно внимание: ${(c.blocked || 0) + (c.error || 0)}` : "")));
+    const pause = el("button", "btn btn-sm", d.paused ? "▶ Продолжить" : "⏸ Пауза");
+    pause.title = d.paused ? "Студия снова начнёт брать задачи" : "Текущая задача доработает, новые не начнутся";
+    pause.onclick = () => act("/api/tasks/pause", { json: { paused: !d.paused } });
+    const clr = el("button", "btn btn-sm btn-ghost", "Убрать готовые");
+    clr.onclick = () => act("/api/tasks/clear", { method: "POST" });
+    head.append(pause, clr);
+    list.innerHTML = "";
+    if (!d.tasks.length) list.append(el("div", "muted task-empty", "Задач пока нет."));
+    const pendIds = d.tasks.filter((t) => t.status === "pending").map((t) => t.id);
+    for (const t of d.tasks) {
+      const [label, cls] = TASK_ST[t.status] || [t.status, ""];
+      const card = el("div", "task-card " + cls);
+      const top = el("div", "task-top");
+      const proj = t.project_id ? ((state.projects || []).find((p) => p.id === t.project_id) || {}).name : "";
+      const when = t.status === "running" ? fmtDur(Date.now() / 1000 - t.started) : t.finished ? new Date(t.finished * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + (t.started ? ` · ${fmtDur(t.finished - t.started)}` : "") : "";
+      top.innerHTML = `<span class="task-st">${label}</span><span class="task-title">${esc(t.title)}</span><span class="task-meta">${esc([proj, t.auto_approve ? "" : "с подтверждениями", when].filter(Boolean).join(" · "))}</span>`;
+      card.append(top);
+      if (t.text.trim().split("\n").length > 1 || t.text.length > 120) card.append(el("div", "task-text", t.text));
+      if (t.error) card.append(el("div", "task-err", t.error));
+      if (t.report) {
+        const rep = el("details", "task-report");
+        rep.open = t.status !== "done" || d.tasks.filter((x) => x.report).indexOf(t) < 3;
+        rep.append(el("summary", "", "Отчёт"));
+        const md = el("div", "md"); renderMarkdown(md, t.report);
+        rep.append(md);
+        if (t.files && t.files.length) rep.append(el("div", "task-files", "Файлы: " + t.files.join(", ")));
+        card.append(rep);
+      }
+      const acts = el("div", "task-acts");
+      const btn = (txt, fn, c2 = "btn btn-sm btn-ghost") => { const b = el("button", c2, txt); b.onclick = fn; acts.append(b); };
+      if (t.chat_id) btn("Открыть чат", () => { closeSheet(); openChat(t.chat_id); });
+      if (t.status === "pending") {
+        const i = pendIds.indexOf(t.id);
+        if (i > 0) btn("↑", () => act(`/api/tasks/${t.id}`, { method: "PATCH", json: { move: "up" } }));
+        if (i < pendIds.length - 1) btn("↓", () => act(`/api/tasks/${t.id}`, { method: "PATCH", json: { move: "down" } }));
+        btn("Изменить", async () => { const v = await dialog({ text: "Текст задачи", input: t.text, ok: "Сохранить" }); if (v) act(`/api/tasks/${t.id}`, { method: "PATCH", json: { text: v } }); });
+      }
+      if (t.status === "running") btn("Остановить", () => act(`/api/tasks/${t.id}/stop`, { method: "POST" }), "btn btn-sm btn-danger");
+      if (["error", "blocked", "stopped", "done"].includes(t.status)) btn("Повторить", () => act(`/api/tasks/${t.id}/retry`, { method: "POST" }));
+      if (t.status !== "running") btn("Удалить", () => act(`/api/tasks/${t.id}`, { method: "DELETE" }));
+      card.append(acts);
+      list.append(card);
+    }
+  }
+  const poll = async () => {
+    if (!body.isConnected) return;
+    try { tasksData = await api("/api/tasks"); } catch (_) {}
+    if (!body.isConnected) return;
+    const focusIn = body.contains(document.activeElement) && document.activeElement !== document.body;
+    if (!focusIn) draw(); else setTasksBadge((tasksData || {}).counts);
+    tasksTimer = setTimeout(poll, (tasksData && tasksData.counts && tasksData.counts.running) ? 4000 : 12000);
+  };
+  if (!tasksData) { try { tasksData = await api("/api/tasks"); } catch (e) { list.append(el("div", "muted", e.message)); } }
+  draw();
+  tasksTimer = setTimeout(poll, 4000);
+}
+$("#tasksBtn").onclick = openTasks;
+
 $("#filesBtn").onclick = () => ($("#files").classList.contains("open") ? closeFiles() : openFiles());
 $("#filesClose").onclick = closeFiles;
 $("#filesBack").onclick = loadFiles;

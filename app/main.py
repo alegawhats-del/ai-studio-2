@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, sched, selfupdate, tools, totp
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, sched, selfupdate, tasks, tools, totp
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -49,9 +49,11 @@ async def lifespan(app):
     comfy.resume_jobs()
     cloud.start()
     wd = asyncio.create_task(_queue_watchdog())
+    tk = asyncio.create_task(tasks.loop(_start_task))
     bk = asyncio.create_task(backup.auto_loop())
     yield
     wd.cancel()
+    tk.cancel()
     bk.cancel()
     await mcp.shutdown()
 
@@ -1068,6 +1070,103 @@ async def _dequeue(chat_id: int):
                 return
             if it["mode"] == "text":
                 return  # дальше очередь продолжит on_finish после этого ответа
+
+
+async def _start_task(t: dict) -> int:
+    """Запустить задачу из списка: свой чат (в проекте задачи, если он есть), режим агента, сообщение с задачей."""
+    u = db.get_user(t["user_id"])
+    if not u:
+        raise RuntimeError("пользователь удалён")
+    project_id = t.get("project_id")
+    if project_id and not db.get_project(project_id, u["id"]):
+        project_id = None
+    title = "Задача: " + ((t["text"].strip().splitlines() or ["без названия"])[0])[:100]
+    cid = db.create_chat(u["id"], title, project_id)
+    if t.get("auto_approve"):
+        # человек сам отметил «без подтверждений» для этой задачи: файлы и команды — только в рабочей папке, без вопросов
+        db.ex("UPDATE chats SET always_allow=1 WHERE id=?", (cid,))
+    chat = db.get_chat_any(cid)
+    data = SendIn(mode="text", content=tasks.TASK_PROMPT + t["text"].strip(), options={"agent": True})
+    content = _validate_send(chat, data, u)
+    um = _save_user_message(chat, data, u, content)
+    await _reply(chat, u, um)
+    return cid
+
+
+class TaskIn(BaseModel):
+    text: str = ""
+    project_id: int | None = None
+    auto_approve: bool = True
+
+
+class TaskPatch(BaseModel):
+    text: str | None = None
+    move: str | None = None
+
+
+@app.get("/api/tasks")
+async def tasks_list(u=Depends(current_user)):
+    return {"tasks": tasks.list_for(u["id"]), "paused": tasks.paused(u["id"]), "counts": tasks.counts(u["id"])}
+
+
+@app.post("/api/tasks")
+async def tasks_add(data: TaskIn, u=Depends(current_user)):
+    if data.project_id and not db.get_project(data.project_id, u["id"]):
+        raise HTTPException(404, "Проект не найден")
+    # несколько задач — блоки через пустую строку
+    import re as _re
+    texts = [x.strip() for x in _re.split(r"\n\s*\n", data.text or "") if x.strip()]
+    if not texts:
+        raise HTTPException(400, "Напиши задачу")
+    tasks.add(u["id"], data.project_id, texts[:50], data.auto_approve)
+    return await tasks_list(u)
+
+
+@app.patch("/api/tasks/{task_id}")
+async def tasks_patch(task_id: int, data: TaskPatch, u=Depends(current_user)):
+    if data.move in ("up", "down"):
+        tasks.move(task_id, u["id"], data.move)
+    if data.text is not None and data.text.strip():
+        tasks.edit(task_id, u["id"], data.text)
+    return await tasks_list(u)
+
+
+@app.delete("/api/tasks/{task_id}")
+async def tasks_delete(task_id: int, u=Depends(current_user)):
+    tasks.remove(task_id, u["id"])
+    return await tasks_list(u)
+
+
+@app.post("/api/tasks/{task_id}/retry")
+async def tasks_retry(task_id: int, u=Depends(current_user)):
+    tasks.retry(task_id, u["id"])
+    return await tasks_list(u)
+
+
+@app.post("/api/tasks/{task_id}/stop")
+async def tasks_stop(task_id: int, u=Depends(current_user)):
+    t = tasks.get(task_id, u["id"])
+    if t and t["status"] == "running" and t["chat_id"]:
+        amid = _running_text_msg(t["chat_id"])
+        if amid:
+            agent.request_stop(amid)
+    return await tasks_list(u)
+
+
+@app.post("/api/tasks/clear")
+async def tasks_clear(u=Depends(current_user)):
+    tasks.clear_finished(u["id"])
+    return await tasks_list(u)
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+@app.post("/api/tasks/pause")
+async def tasks_pause(data: PauseIn, u=Depends(current_user)):
+    tasks.set_paused(u["id"], data.paused)
+    return await tasks_list(u)
 
 
 _resume_after_stop: set[int] = set()   # чаты, где ответ остановили кнопкой «Сейчас»: очередь должна пойти дальше
