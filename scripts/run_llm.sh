@@ -32,6 +32,7 @@ if [ "$ROLE" = "agent" ]; then
   ALIAS="${AGENT_LLM_MODEL:-agent}"
   CTX="${AGENT_CTX:-131072}"; NP="${AGENT_PARALLEL:-3}"
   CPU_MOE="${AGENT_CPU_MOE:-0}"; EXTRA="${AGENT_EXTRA_ARGS:-}"
+  LOGF="$ROOT/logs/llm_agent.log"
   DEFAULT_PORT=8082
 else
   URL="${LLM_URL:-http://127.0.0.1:8081}"
@@ -45,6 +46,7 @@ else
   CTX="${ARCHITECT_CTX:-131072}"; NP="${ARCHITECT_PARALLEL:-2}"
   # размер контекста, выбранный в Админке → Мониторинг, важнее config.env
   if [ -f "$ROOT/data/llm_ctx" ]; then _c="$(tr -dc '0-9' < "$ROOT/data/llm_ctx")"; [ -n "$_c" ] && [ "$_c" -ge 4096 ] && CTX="$_c"; fi
+  LOGF="$ROOT/logs/llm.log"
   CPU_MOE="${ARCHITECT_CPU_MOE:-0}"; EXTRA="${ARCHITECT_EXTRA_ARGS:-}"
   # режим распределения модели между видеокартой и оперативкой, выбранный в Админке → Мониторинг
   PROFILE="$(cat "$ROOT/data/llm_profile" 2>/dev/null || true)"
@@ -65,6 +67,31 @@ if [ "$ROLE" = "architect" ] && [ "$CPU_MOE" = "auto" ] && [ -n "${AGENT_LLM_URL
     curl -fs -m 3 "${AGENT_LLM_URL%/}/health" >/dev/null 2>&1 && { echo "Агент готов"; break; }
     sleep 5
   done
+fi
+
+# Контекст на один чат держим в 32k…LLM_CTX_MAX (по умолчанию 256k): старые настройки вроде 1M не запускаются
+CTX_MAX="${LLM_CTX_MAX:-262144}"
+[[ "$CTX" =~ ^[0-9]+$ ]] || CTX=131072
+[[ "$NP" =~ ^[0-9]+$ ]] && [ "$NP" -ge 1 ] || NP=1
+if [ "$CTX" -gt "$CTX_MAX" ]; then echo "Контекст $CTX больше LLM_CTX_MAX=$CTX_MAX — беру $CTX_MAX"; CTX="$CTX_MAX"; fi
+if [ "$CTX" -lt 32768 ]; then CTX=32768; fi
+# Защита от бесконечных падений: если прошлый запуск этой роли упал без видеопамяти,
+# сначала откатываемся на 128k, потом на одно место. Выбор в Админке после этого снова работает.
+if [ -f "$LOGF" ]; then
+  _prev="$(awk -v r="Роль: $ROLE," 'index($0, r) {buf=""} {buf = buf "\n" $0} END {print buf}' "$LOGF" | tail -n 400)"
+  if printf '%s' "$_prev" | grep -qiE "out of memory|cudaMalloc failed|failed to allocate|unable to allocate"; then
+    if [ "$CTX" -gt 131072 ]; then
+      echo "Прошлый запуск упал без видеопамяти — откатываю контекст на 128k"
+      CTX=131072
+      [ "$ROLE" = "architect" ] && echo 131072 > "$ROOT/data/llm_ctx"
+    elif [ "$NP" -gt 1 ]; then
+      echo "Прошлый запуск упал без видеопамяти и на 128k — запускаю с одним местом (один чат за раз)"
+      NP=1
+    else
+      echo "Прошлый запуск упал без видеопамяти даже на 128k и одном месте: модели не помещаются вместе."
+      echo "Поставь в config.env ARCHITECT_CPU_MOE=auto (часть Архитектора уйдёт в оперативку) или LLM_KV_TYPE=q8_0."
+    fi
+  fi
 fi
 
 if [ ! -x "$BIN" ] || [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then

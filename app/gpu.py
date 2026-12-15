@@ -110,7 +110,9 @@ async def _switch(new: str, old: str):
 
 # ---------------- размер контекста ----------------
 CTX_FILE = os.path.join(db.DATA_DIR, "llm_ctx")
-CTX_OPTIONS = (32768, 65536, 131072, 196608, 262144, 524288, 1048576)
+# контекст на один чат: 128k–256k (как в config.env); по умолчанию 128k
+CTX_OPTIONS = (131072, 163840, 196608, 229376, 262144)
+CTX_DEFAULT = 131072
 LOG = os.path.join(ROOT, "logs", "llm.log")
 
 
@@ -131,9 +133,9 @@ def current_ctx() -> int:
     except (OSError, ValueError):
         pass
     try:
-        return int(os.environ.get("ARCHITECT_CTX") or os.environ.get("QWEN_CTX", "32768"))
+        return int(os.environ.get("ARCHITECT_CTX") or os.environ.get("QWEN_CTX", str(CTX_DEFAULT)))
     except ValueError:
-        return 32768
+        return CTX_DEFAULT
 
 
 def _write_ctx(v: int):
@@ -199,9 +201,9 @@ async def ctx_info() -> dict:
     mem, train = await gpu_mem(), await ctx_train()
     opts = []
     try:
-        cap = int(os.environ.get("LLM_CTX_MAX", "0") or 0)
+        cap = int(os.environ.get("LLM_CTX_MAX", "262144") or 262144)
     except ValueError:
-        cap = 0
+        cap = 262144
     for v in CTX_OPTIONS:
         if (train and v > train) or (cap and v > cap):
             continue
