@@ -216,3 +216,8 @@ html[data-theme="light"] { --face: #0b7fc4; --face-glow: rgba(11, 127, 196, .25)
 .face.st-sad { opacity: .72; }
 @media (max-width: 760px) { .face-top { width: 34px; } .face-hero { width: 140px; margin-bottom: 14px; } }
 @media (prefers-reduced-motion: reduce) { .face .f-dot, .face { animation: none !important; } }
+
+/* чаты и проекты — ссылки (колесо мыши открывает в новой вкладке) */
+a.chat-item, a.proj-item { text-decoration: none; -webkit-user-drag: none; }
+a.chat-item:visited, a.proj-item:visited { color: var(--text-2); }
+a.chat-item.active:visited { color: var(--text-strong); }

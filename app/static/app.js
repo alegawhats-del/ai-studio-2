@@ -56,8 +56,26 @@ function syncUrl(push) {
   try { push ? history.pushState({ ap: 1 }, "", url) : history.replaceState(history.state, "", url); } catch (_) {}
 }
 function urlTarget() {
-  const m = /^#([cp])(\d+)$/.exec(location.hash);
-  return m ? { kind: m[1], id: Number(m[2]) } : null;
+  // #c12 — чат, #p5 — проект, #n — новый чат, #n5 — новый чат в проекте 5
+  const m = /^#([cpn])(\d*)$/.exec(location.hash);
+  if (!m || (m[1] !== "n" && !m[2])) return null;
+  return { kind: m[1], id: Number(m[2] || 0) };
+}
+/* Пункт списка — настоящая ссылка: колесо мыши, Ctrl/Cmd+клик и «Открыть в новой вкладке» открывают его отдельно.
+   Каждая вкладка живёт сама по себе: свой чат, проект и режим (sessionStorage + адрес). Обычный клик — в этой вкладке. */
+function navLink(node, href, open) {
+  node.href = href;
+  node.addEventListener("click", (e) => {
+    if (e.target.closest(".acts, input, textarea")) { e.preventDefault(); return; }
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;  // браузер откроет новую вкладку сам
+    e.preventDefault();
+    open();
+  });
+  return node;
+}
+function newTab(hash) {
+  const w = window.open(location.pathname + location.search + hash, "_blank");
+  if (w) w.opener = null;
 }
 
 const ICONS = {
@@ -257,7 +275,7 @@ async function showApp() {
   setMode(tabGet("ap_mode") || "text", true);
   await Promise.all([loadChats(), loadProjects()]);
   const t = urlTarget();
-  state.projectId = (t && t.kind === "p" ? t.id : Number(tabGet("ap_project") || 0)) || null;
+  state.projectId = (t && (t.kind === "p" || t.kind === "n") ? t.id : Number(tabGet("ap_project") || 0)) || null;
   if (state.projectId && !curProject()) state.projectId = null;
   refreshStatus();
   tickMiniMon();
@@ -910,7 +928,7 @@ function enterProject(pid, fromUrl) {
   updateHint();
 }
 function chatItem(c) {
-  const item = el("div", "chat-item" + (c.id === state.chatId ? " active" : ""));
+  const item = el("a", "chat-item" + (c.id === state.chatId ? " active" : ""));
   item.dataset.id = c.id;
   item.appendChild(el("span", "t", c.title));
   const st = chatState(c);
@@ -939,7 +957,9 @@ function chatItem(c) {
     loadChats(); loadProjects();
   }));
   item.appendChild(acts);
-  item.onclick = () => { openChat(c.id); closeSidebar(); };
+  // кнопки внутри ссылки не должны переходить по ней
+  acts.addEventListener("click", (e) => e.preventDefault(), true);
+  navLink(item, "#c" + c.id, () => { openChat(c.id); closeSidebar(); });
   return item;
 }
 function renderChats() {
@@ -972,10 +992,10 @@ function renderChats() {
     list.appendChild(hint);
   }
   for (const x of projs) {
-    const it = el("button", "proj-item");
+    const it = el("a", "proj-item");
     const pst = ["awaiting", "busy", "unread"].find((k) => state.chats.some((c) => c.project_id === x.id && chatState(c) === k));
     it.innerHTML = icon("layers") + `<span class="t">${esc(x.name)}</span>` + (pst ? `<span class="cdot ${pst}"></span>` : `<span class="n">${x.chats || ""}</span>`);
-    it.onclick = () => enterProject(x.id);
+    navLink(it, "#p" + x.id, () => enterProject(x.id));
     list.appendChild(it);
   }
   const items = state.chats.filter((c) => !c.project_id && (!q || c.title.toLowerCase().includes(q)));
@@ -1093,7 +1113,13 @@ async function openChat(id, fromUrl) {
   const live = msgs.filter((m) => m.role === "assistant" && m.mode === "text" && m.status === "running").pop();
   if (live && !state.busy) attachLive(live.id);
 }
-$("#newChat").onclick = () => { newChat(); closeSidebar(); };
+$("#newChat").onclick = (e) => {
+  if (e.ctrlKey || e.metaKey) return newTab("#n" + (state.projectId || ""));
+  newChat(); closeSidebar();
+};
+// колесо мыши по «Новый чат» — новый чат в отдельной вкладке (в том же проекте)
+$("#newChat").addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+$("#newChat").addEventListener("auxclick", (e) => { if (e.button === 1) { e.preventDefault(); newTab("#n" + (state.projectId || "")); } });
 
 /* длинный чат: в браузере держим только последние сообщения, ранние подгружаются порциями по кнопке или при прокрутке вверх */
 const PAGE = 40;
