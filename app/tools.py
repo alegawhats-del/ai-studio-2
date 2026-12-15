@@ -1038,7 +1038,13 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
 def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
              project: bool = False):
     scopes = ["personal"] + (["project"] if project else []) + (["shared"] if owner else [])
-    t = [
+    from . import skills as _skills
+    t = []
+    if _skills.all_skills(False):
+        t.append(_fn("use_skill", "Открыть навык — проверенную инструкцию, как делать работу в этой области на высоком уровне "
+                     "(список навыков — в системном промте). Вызывай ДО начала работы в области навыка.",
+                     {"name": ("string", "Имя навыка из списка"), "file": ("string", "Необязательно: дополнительный файл навыка")}, ["name"]))
+    t += [
         _fn("search_chats", "Поиск по прошлым чатам пользователя: что обсуждали, что решили, какой код или команду давали раньше. "
             "Вызывай, когда пользователь ссылается на прошлое («как мы делали», «тот скрипт», «помнишь») или нужен контекст из другого чата.",
             {"query": ("string", "Ключевые слова: о чём искать")}, ["query"]),
@@ -1085,14 +1091,15 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
                 "проверка своего сайта или фронтенда. Вкладка живёт между вызовами. Действия: open (url), look (текст страницы и пронумерованные "
                 "элементы), click (ref — номер элемента, или selector, или text), type (ref/selector, value, submit=true — нажать Enter), "
                 "select (ref, value), scroll (value=down/up), back, find (value — строка для поиска в тексте), wait (value — мс), "
-                "screenshot (full=true — вся страница; картинку увидишь сам), eval (value — JavaScript), close. "
+                "screenshot (full=true — вся страница; картинку увидишь сам), viewport (value — размер окна, например 390x844 как телефон "
+                "или 1440x900), eval (value — JavaScript), close. "
                 "После open и click получаешь список элементов с номерами — кликай по номеру.",
-                {"action": ("string", "open, look, click, type, select, scroll, back, find, wait, screenshot, eval, close"),
-                 "url": ("string", "Для open: адрес страницы"),
+                {"action": ("string", "open, look, click, type, select, scroll, back, find, wait, viewport, screenshot, eval, close"),
+                 "url": ("string", "Для open: адрес страницы или путь к .html из рабочей папки (например site/index.html) — посмотреть свою вёрстку"),
                  "ref": ("string", "Номер элемента из списка"),
                  "selector": ("string", "CSS-селектор, если нет номера"),
                  "text": ("string", "Видимый текст элемента, если нет номера"),
-                 "value": ("string", "Текст для type, вариант для select, направление для scroll, строка для find, JS для eval"),
+                 "value": ("string", "Текст для type, вариант для select, направление для scroll, строка для find, размер для viewport, JS для eval"),
                  "submit": ("boolean", "Для type: нажать Enter после ввода"),
                  "full": ("boolean", "Для screenshot: снимок всей страницы")},
                 ["action"]))
@@ -1349,6 +1356,10 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
     guard = project_guard(name, args, ws, ctx)
     if guard:
         raise RuntimeError(guard)
+    if name == "use_skill":
+        from . import skills as _skills
+        text = _skills.read(args.get("name", ""), args.get("file", ""))
+        return text, {"name": args.get("name", ""), "chars": len(text)}
     if name == "user_rules":
         action = args.get("action") if args.get("action") in ("show", "add", "replace", "clear") else "show"
         return user_rules(user, args.get("username", ""), action, args.get("text", "")), {"username": args.get("username", ""), "action": action}

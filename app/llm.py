@@ -428,6 +428,8 @@ def actions_digest(parts, limit: int = 40) -> str:
             out.append(f"выполнил `{(a.get('command') or '')[:160]}`" + (f" → код {code}" + (f": {tail[0][:140]}" if tail else "") if code else " → успешно" if st == "done" else "") + bad)
         elif n in ("github_clone", "github_pull", "github_push"):
             out.append({"github_clone": "склонировал ", "github_pull": "обновил из GitHub ", "github_push": "отправил на GitHub: "}[n] + str(a.get("repo") or a.get("message") or a.get("path") or "") + bad)
+        elif n == "use_skill":
+            out.append(f"открыл навык {a.get('name', '')}" + bad)
         elif n == "share_files":
             out.append("отдал пользователю файлом: " + ", ".join(f.get("path", "") for f in meta.get("files") or []) + bad)
         elif n == "propose_update":
@@ -793,6 +795,10 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         )
     else:
         lines.append("Доступа в интернет в этом сообщении нет. Если нужны свежие данные, скажи пользователю включить «Интернет».")
+    from . import skills as _skills
+    sk = _skills.prompt_block()
+    if sk:
+        lines.append(sk)
     if repo and not agent:
         lines.append(
             "Это обычный чат, но пользователь выбрал для него репозиторий GitHub: работай с ним. Инструменты: github_clone, github_pull, "

@@ -241,7 +241,10 @@ async def run(args: dict, ws: str, chat_id: int, allow_local: bool):
     page = s["page"]
     meta = {"action": action}
     if action in ("open", "goto"):
-        url = _check_url(args.get("url", ""), allow_local)
+        raw = str(args.get("url") or "").strip()
+        local = raw and "://" not in raw and raw.lower().endswith((".html", ".htm")) and os.path.isfile(tools.safe_path(ws, raw))
+        # свой файл из рабочей папки (сайт, который агент только что сверстал) — открываем прямо с диска
+        url = "file://" + tools.safe_path(ws, raw) if local else _check_url(raw, allow_local)
         resp = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
         try:
             await page.wait_for_load_state("networkidle", timeout=6000)
@@ -278,6 +281,17 @@ async def run(args: dict, ws: str, chat_id: int, allow_local: bool):
         full = (await page.evaluate(TEXT_JS)) or ""
         hits = [ln.strip() for ln in full.splitlines() if q and q in ln.lower()][:40]
         text = f"Строки с «{q}»:\n" + ("\n".join(hits) if hits else "не найдено")
+    elif action == "viewport":
+        # размер окна, чтобы посмотреть сайт как на телефоне (390x844) или на большом экране (1440x900)
+        raw = str(args.get("value") or "1366x860").lower().replace("×", "x").replace(" ", "")
+        try:
+            w, h = (int(x) for x in raw.split("x", 1))
+        except ValueError:
+            raise RuntimeError("Размер окна: ШИРИНАxВЫСОТА, например 390x844")
+        w, h = max(320, min(2560, w)), max(480, min(2000, h))
+        await page.set_viewport_size({"width": w, "height": h})
+        await page.wait_for_timeout(400)
+        text = f"Окно {w}×{h}.\n" + await _snapshot(page, with_text=False)
     elif action == "wait":
         await page.wait_for_timeout(min(15000, int(args.get("value") or 2000)))
         text = await _snapshot(page)
@@ -291,5 +305,11 @@ async def run(args: dict, ws: str, chat_id: int, allow_local: bool):
     else:  # look
         text = await _snapshot(page)
     s["used"] = time.time()
+    if page.url.startswith("file://"):
+        from urllib.parse import unquote
+        p = os.path.realpath(unquote(page.url[7:]).split("#")[0].split("?")[0])
+        if not p.startswith(os.path.realpath(ws) + os.sep):
+            await page.goto("about:blank")
+            raise RuntimeError("С диска открываются только файлы из рабочей папки")
     meta["url"] = page.url
     return text, meta

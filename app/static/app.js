@@ -1476,6 +1476,7 @@ function stepLabel(p) {
       if (act === "click") return "Браузер: нажимаю " + b(a.ref ? "№" + a.ref : a.text || a.selector || "");
       if (act === "type") return "Браузер: ввожу " + b((a.value || "").slice(0, 60));
       if (act === "screenshot") return run ? "Браузер: делаю скриншот" : "Браузер: скриншот";
+      if (act === "viewport") return "Браузер: окно " + b(a.value || "");
       return "Браузер: " + ({ look: "смотрю страницу", scroll: "листаю", back: "назад", find: "ищу на странице", wait: "жду", select: "выбираю", eval: "выполняю JavaScript", close: "закрываю" }[act] || act);
     }
     case "check_code": return (run ? "Проверяю код: " : "Проверил код: ") + b(a.paths || "");
@@ -1489,6 +1490,7 @@ function stepLabel(p) {
     case "delete_file": return (p.status === "denied" ? "Не удалено: " : run ? "Удаляю " : "Удалил ") + b(a.path);
     case "update_plan": { const it = (p.meta && p.meta.plan) || a.items || []; return `${run ? "Обновляю план" : "Обновил план"}: ${it.filter((x) => x.status === "done").length} из ${it.length}`; }
     case "write_notes": return run ? "Записываю заметки" : "Записал заметки";
+    case "use_skill": return (run ? "Открываю навык " : "Открыл навык ") + b(a.name || "");
     case "share_files": return (run ? "Упаковываю: " : p.status === "error" ? "Не упаковал: " : "Отдал файлом: ") + b((p.meta && p.meta.files && p.meta.files[0] && p.meta.files[0].path) || a.archive || a.paths || "");
     case "run_command": return (p.status === "denied" ? "Не выполнено: " : run ? "Выполняю: " : "Выполнил: ") + b(a.command);
     case "server_command": return (p.status === "denied" ? "Не выполнено на сервере: " : run ? "Выполняю на сервере: " : "Выполнил на сервере: ") + b(a.command);
@@ -3123,6 +3125,7 @@ function openAdmin(first) {
   ...(state.status && state.status.text_only ? [] : [{ id: "wf", label: "Воркфлоу", render: renderWorkflows }]),
   ...(state.me.is_owner ? [{ id: "backup", label: "Копия настроек", render: renderBackup }, { id: "mcp", label: "Подключения", render: renderMcp }, { id: "upd", label: "Обновления", render: renderUpdates }, { id: "train", label: "Обучение", render: renderTraining }] : []),
   ...(state.me.is_owner ? [{ id: "cloud", label: "Облако", render: renderCloud }] : []),
+  { id: "skills", label: "Навыки", render: renderSkills },
   ...(state.me.is_owner ? [{ id: "mon", label: "Мониторинг", render: renderMonitor }, { id: "diag", label: "Диагностика", render: renderDiag }] : []),
 ], first);
 }
@@ -3815,6 +3818,54 @@ async function renderMemory(body) {
   save.onclick = async () => { try { await api("/api/admin/settings", { method: "PUT", json: { shared_memory: ta.value } }); toast("Память сохранена"); } catch (e) { toast(e.message, true); } };
   const row = el("div", "row"); row.appendChild(save); f.appendChild(row);
   body.appendChild(f);
+}
+
+/* навыки: инструкции, которые модель открывает перед работой в своей области */
+async function renderSkills(body) {
+  body.innerHTML = "";
+  body.append(el("p", "muted", "Навыки — проверенные инструкции для модели: как делать сайты с сильным дизайном, лендинги, ботов, деплой, отладку. Модель видит только их список и сама открывает нужный перед работой. Встроенные навыки обновляются вместе со студией; свои хранятся на сервере и переживают обновления."));
+  let d;
+  try { d = await api("/api/skills"); } catch (e) { return body.append(el("div", "muted", e.message)); }
+  const list = el("div", "skill-list");
+  const editor = async (name, text, isNew) => {
+    const box = el("div", "skill-edit");
+    const nm = el("input", "field"); nm.value = name || ""; nm.placeholder = "имя-навыка (латиница, дефис)"; nm.disabled = !isNew;
+    const ta = el("textarea", "field mono-field"); ta.rows = 18; ta.spellcheck = false;
+    ta.value = text || "---\nname: my-skill\ntitle: Мой навык\ndescription: Когда использовать: например, «при работе над ботами Telegram»\n---\n\n# Как делать\n\n1. ...\n";
+    const save = el("button", "btn btn-accent", "Сохранить навык");
+    const cancel = el("button", "btn btn-ghost", "Отмена");
+    save.onclick = async () => {
+      try { await api(`/api/admin/skills/${encodeURIComponent(nm.value.trim())}`, { method: "PUT", json: { text: ta.value } }); toast("Навык сохранён"); renderSkills(body); }
+      catch (e) { toast(e.message, true); }
+    };
+    cancel.onclick = () => renderSkills(body);
+    const row = el("div", "task-acts"); row.append(save, cancel);
+    box.append(nm, ta, row);
+    list.prepend(box);
+    ta.focus();
+  };
+  if (d.can_edit) {
+    const add = el("button", "btn btn-sm", "+ Свой навык");
+    add.onclick = () => editor("", "", true);
+    body.append(add);
+  }
+  for (const s of d.skills) {
+    const card = el("div", "skill-card" + (s.enabled ? "" : " off"));
+    card.innerHTML = `<div class="task-top"><span class="task-st">${s.source === "custom" ? (s.overrides ? "свой (вместо встроенного)" : "свой") : "встроенный"}</span>
+      <span class="task-title">${esc(s.title || s.name)}</span><span class="task-meta">${esc(s.name)}</span></div><div class="skill-desc">${esc(s.description)}</div>`;
+    const acts = el("div", "task-acts");
+    const b = (t, fn, c = "btn btn-sm btn-ghost") => { const x = el("button", c, t); x.onclick = fn; acts.append(x); };
+    b("Открыть", async () => {
+      try { const r = await api(`/api/skills/${s.name}`); if (d.can_edit) editor(s.name, r.text, false); else dialog({ text: r.text, cancel: false }); } catch (e) { toast(e.message, true); }
+    });
+    if (d.can_edit) {
+      b(s.enabled ? "Выключить" : "Включить", async () => { try { await api(`/api/admin/skills/${s.name}`, { method: "PATCH", json: { text: "", enabled: !s.enabled } }); renderSkills(body); } catch (e) { toast(e.message, true); } });
+      if (s.source === "custom") b(s.overrides ? "Вернуть встроенный" : "Удалить", async () => { try { await api(`/api/admin/skills/${s.name}`, { method: "DELETE" }); renderSkills(body); } catch (e) { toast(e.message, true); } }, "btn btn-sm btn-danger");
+    }
+    card.append(acts);
+    list.append(card);
+  }
+  body.append(list);
 }
 
 async function renderDiag(body) {

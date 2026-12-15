@@ -301,3 +301,10 @@ html[data-theme="light"] .hljs-section { color: #0550AE; }
 html[data-theme="light"] .hljs-bullet { color: #953800; }
 html[data-theme="light"] .hljs-addition { color: #116329; background-color: #DAFBE1; }
 html[data-theme="light"] .hljs-deletion { color: #82071E; background-color: #FFEBE9; }
+
+/* ============ навыки ============ */
+.skill-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.skill-card { border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; }
+.skill-card.off { opacity: .5; }
+.skill-desc { margin-top: 6px; font-size: 13.5px; color: var(--text-2); }
+.skill-edit { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--agent, #C6F24E); border-radius: 14px; }

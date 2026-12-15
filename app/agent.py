@@ -184,6 +184,8 @@ def _args_public(name, args, ws=None):
         return {k: (str(v)[:600]) for k, v in args.items() if k in ("action", "url", "ref", "selector", "text", "value", "submit", "full")}
     if name == "check_code":
         return {"paths": str(args.get("paths") or "")[:600]}
+    if name == "use_skill":
+        return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
     if name == "share_files":
         return {"paths": str(args.get("paths") or ".")[:600], "archive": str(args.get("archive") or "")[:120], "secrets": bool(args.get("secrets"))}
     if name == "search_code":

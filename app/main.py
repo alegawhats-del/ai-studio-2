@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, sched, selfupdate, tasks, tools, totp
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, sched, selfupdate, skills, tasks, tools, totp
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -1091,6 +1091,48 @@ async def _start_task(t: dict) -> int:
     um = _save_user_message(chat, data, u, content)
     await _reply(chat, u, um)
     return cid
+
+
+# ---------------- навыки ----------------
+
+class SkillIn(BaseModel):
+    text: str
+    enabled: bool | None = None
+
+
+@app.get("/api/skills")
+async def skills_list(u=Depends(current_user)):
+    return {"skills": skills.all_skills(), "can_edit": is_owner(u)}
+
+
+@app.get("/api/skills/{name}")
+async def skills_get(name: str, u=Depends(current_user)):
+    text = skills.raw(name)
+    if not text:
+        raise HTTPException(404, "Нет такого навыка")
+    return {"name": name, "text": text}
+
+
+@app.put("/api/admin/skills/{name}")
+async def skills_put(name: str, data: SkillIn, a=Depends(owner_user)):
+    try:
+        skills.save(name, data.text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"skills": skills.all_skills()}
+
+
+@app.patch("/api/admin/skills/{name}")
+async def skills_toggle(name: str, data: SkillIn, a=Depends(owner_user)):
+    if data.enabled is not None:
+        skills.set_enabled(name, data.enabled)
+    return {"skills": skills.all_skills()}
+
+
+@app.delete("/api/admin/skills/{name}")
+async def skills_delete(name: str, a=Depends(owner_user)):
+    skills.delete(name)
+    return {"skills": skills.all_skills()}
 
 
 class TaskIn(BaseModel):
