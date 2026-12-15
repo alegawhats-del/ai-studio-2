@@ -26,9 +26,26 @@ IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 ASSET_VERSION = str(int(time.time()))
 
 
+def _close_interrupted():
+    """Ответы, которые шли в момент перезапуска студии: ход работы оборван. Помечаем честно —
+    шаги «выполняется» становятся «прервано», а ответ — ошибкой с подсказкой, как продолжить."""
+    note = "Ответ прерван: студия на сервере перезапускалась. Напиши «продолжай» — агент посмотрит, что уже сделано, и продолжит."
+    for m in db.q("SELECT id, parts FROM messages WHERE mode='text' AND status='running'"):
+        try:
+            parts = json.loads(m["parts"] or "[]")
+        except ValueError:
+            parts = []
+        for p in parts:
+            if isinstance(p, dict) and p.get("status") in ("running", "queued", "pending", "awaiting"):
+                p["status"] = "error"
+                p["error"] = "прервано перезапуском студии"
+        db.ex("UPDATE messages SET status='error', error=?, parts=?, updated=? WHERE id=?",
+              (note, json.dumps(parts, ensure_ascii=False), time.time(), m["id"]))
+
+
 @asynccontextmanager
 async def lifespan(app):
-    db.ex("UPDATE messages SET status='done' WHERE mode='text' AND status='running'")
+    _close_interrupted()
     comfy.resume_jobs()
     cloud.start()
     wd = asyncio.create_task(_queue_watchdog())

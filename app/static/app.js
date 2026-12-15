@@ -166,12 +166,53 @@ async function api(path, opts = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   if (!o.signal) o.signal = ctl.signal;
-  try { r = await fetch(path, o); } catch (e) { throw new Error(ctl.signal.aborted ? "Сервер не ответил вовремя. Проверь связь" : "Нет связи с сервером"); } finally { clearTimeout(timer); }
+  try { r = await fetch(path, o); } catch (e) { if (!ctl.signal.aborted) connLost(); throw new Error(ctl.signal.aborted ? "Сервер не ответил вовремя. Проверь связь" : "Нет связи с сервером"); } finally { clearTimeout(timer); }
+  if (isGatewayDown(r.status)) { connLost(); throw new Error("Сервер студии сейчас недоступен"); }
   if (r.status === 401 && !path.endsWith("/login")) { showLogin(); throw new Error("Нужно войти заново"); }
   let data = null;
   if ((r.headers.get("content-type") || "").includes("application/json")) data = await r.json();
   if (!r.ok) throw new Error((data && data.detail) || `Ошибка ${r.status}`);
   return data;
+}
+
+/* ============ связь с сервером ============
+   Если студия на сервере перезапускается или недоступна, интерфейс это показывает, а не висит со старыми «Выполняю…».
+   Полоса сверху, проверка каждые 3 с, после восстановления — свежий список чатов и текущий чат с сервера. */
+const conn = { down: false, timer: 0, since: 0 };
+function isGatewayDown(s) { return s === 502 || s === 503 || s === 504 || (s >= 520 && s <= 530); }
+function connLost() {
+  if (conn.down || !state.me) return;
+  conn.down = true; conn.since = Date.now();
+  let bar = $("#connBar");
+  if (!bar) { bar = el("div", "conn-bar"); bar.id = "connBar"; document.body.appendChild(bar); }
+  const tick = () => { if (conn.down) bar.innerHTML = `<span class="dot"></span>Нет связи с сервером студии — переподключаюсь… <b>${Math.round((Date.now() - conn.since) / 1000)} с</b>`; };
+  tick();
+  bar.hidden = false;
+  document.body.classList.add("offline");
+  if (window.Face) Face.set("sad");
+  clearInterval(conn.timer);
+  conn.timer = setInterval(() => { tick(); checkConn(); }, 3000);
+}
+async function checkConn() {
+  let r;
+  try { r = await fetch("/api/ping", postJSON({ visible: !document.hidden })); } catch (_) { return; }
+  if (isGatewayDown(r.status)) return;
+  connBack(r.status === 401);
+}
+function connBack(needLogin) {
+  if (!conn.down) return;
+  conn.down = false;
+  clearInterval(conn.timer);
+  const bar = $("#connBar"); if (bar) bar.hidden = true;
+  document.body.classList.remove("offline");
+  if (window.Face) Face.set("idle");
+  if (needLogin) return showLogin();
+  toast("Связь с сервером восстановлена. Обновляю чат");
+  state.liveId = null;
+  if (state.abort) { try { state.abort.abort(); } catch (_) {} state.abort = null; }
+  setBusy(false);
+  loadChats();
+  if (state.chatId) openChat(state.chatId, true);
 }
 
 function toast(text, bad = false) {
@@ -1416,6 +1457,7 @@ function hostOf(u) { try { const x = new URL(u); return x.hostname.replace(/^www
 function stepLabel(p) {
   const a = p.args || {}, run = p.status === "running" || p.status === "queued";
   const b = (s) => `<b>${esc(s || "")}</b>`;
+  if (p.status === "error" && /прервано/.test(p.error || "")) return "Прервано перезапуском студии: " + b(a.command || a.path || a.query || a.url || a.repo || p.name);
   switch (p.name) {
     case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : a.scope === "project" ? "Запомнил в память проекта: " : "Запомнил: ") + b(a.text);
     case "search_chats": return (run ? "Ищу в прошлых чатах: " : "Поискал в прошлых чатах: ") + b(a.query || "");
@@ -1747,7 +1789,7 @@ async function consumeStream(resp, ctx = {}) {
     }
   }
   if (wrap && !final) { // соединение оборвалось
-    try { final = await api(`/api/messages/${msg.id}`); fillAssistant(wrap, final); } catch (_) {}
+    try { final = await api(`/api/messages/${msg.id}`); fillAssistant(wrap, final); } catch (_) { connLost(); }
   }
   return final;
 }
@@ -1772,7 +1814,7 @@ async function runReply(makeFetch, ctx = {}) {
     clearInterval(watchdog);
     setBusy(false);
     if (state.stale && chatAtStart) { toast("Связь прервалась. Обновляю чат"); state.abort = null; openChat(chatAtStart); return {}; }
-    toast("Нет связи с сервером", true);
+    connLost();
     return { failed: true };
   }
   try {
@@ -3276,7 +3318,9 @@ let miniTimer = 0;
 // каждая вкладка сообщает серверу, что человек на месте; видимая вкладка — «активен»
 function sendPing() {
   if (!state.me) return;
-  fetch("/api/ping", postJSON({ visible: !document.hidden })).catch(() => {});
+  fetch("/api/ping", postJSON({ visible: !document.hidden }))
+    .then((r) => { if (isGatewayDown(r.status)) connLost(); })
+    .catch(() => connLost());
 }
 setInterval(sendPing, 30000);
 document.addEventListener("visibilitychange", sendPing);

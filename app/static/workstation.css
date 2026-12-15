@@ -231,3 +231,12 @@ a.chat-item.active:visited { color: var(--text-strong); }
 .file-card .fc-body { flex: 1; min-width: 0; }
 .file-card .fc-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-card .fc-meta { color: var(--text-3, #8a91a3); font-size: 12.5px; margin-top: 2px; }
+
+/* нет связи с сервером студии */
+.conn-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 9px 16px; font-size: 13.5px; color: #1b1200; background: #F5B83D; box-shadow: 0 2px 12px rgba(0,0,0,.35); }
+.conn-bar[hidden] { display: none; }
+.conn-bar .dot { width: 8px; height: 8px; border-radius: 50%; background: #1b1200; animation: conn-blink 1s ease-in-out infinite; }
+.conn-bar b { font-variant-numeric: tabular-nums; }
+@keyframes conn-blink { 50% { opacity: .25; } }
+body.offline .msg .step .spin, body.offline .live-status { opacity: .45; }
