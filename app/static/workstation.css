@@ -221,3 +221,13 @@ html[data-theme="light"] { --face: #0b7fc4; --face-glow: rgba(11, 127, 196, .25)
 a.chat-item, a.proj-item { text-decoration: none; -webkit-user-drag: none; }
 a.chat-item:visited, a.proj-item:visited { color: var(--text-2); }
 a.chat-item.active:visited { color: var(--text-strong); }
+
+/* файл или архив, который отдал агент */
+.gen-media.files-only { display: flex; flex-direction: column; gap: 8px; }
+.file-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface-2, rgba(255,255,255,.03)); max-width: 520px; }
+.file-card .fc-ico { flex: none; width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center;
+  font: 700 11px/1 ui-monospace, monospace; letter-spacing: .04em; color: var(--agent, #C6F24E); background: rgba(198,242,78,.1); }
+.file-card .fc-body { flex: 1; min-width: 0; }
+.file-card .fc-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-card .fc-meta { color: var(--text-3, #8a91a3); font-size: 12.5px; margin-top: 2px; }

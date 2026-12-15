@@ -402,6 +402,8 @@ def actions_digest(parts, limit: int = 40) -> str:
             out.append(f"выполнил `{(a.get('command') or '')[:160]}`" + (f" → код {code}" + (f": {tail[0][:140]}" if tail else "") if code else " → успешно" if st == "done" else "") + bad)
         elif n in ("github_clone", "github_pull", "github_push"):
             out.append({"github_clone": "склонировал ", "github_pull": "обновил из GitHub ", "github_push": "отправил на GitHub: "}[n] + str(a.get("repo") or a.get("message") or a.get("path") or "") + bad)
+        elif n == "share_files":
+            out.append("отдал пользователю файлом: " + ", ".join(f.get("path", "") for f in meta.get("files") or []) + bad)
         elif n == "propose_update":
             out.append(f"отправил админу предложение изменений №{meta.get('update_id', '')}" + bad)
         elif n in ("generate_image", "generate_video"):
@@ -766,10 +768,12 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         lines.append("Доступа в интернет в этом сообщении нет. Если нужны свежие данные, скажи пользователю включить «Интернет».")
     if agent:
         lines.append(
-            "У тебя есть рабочая папка. Инструменты: list_files, read_file, write_file, delete_file, update_plan, write_notes"
+            "У тебя есть рабочая папка. Инструменты: list_files, read_file, write_file, delete_file, share_files, update_plan, write_notes"
             + (", run_command" if can_exec else "")
             + ". Когда пользователь просит создать файл, скрипт или проект, создавай файлы через write_file с полным содержимым, "
-            "а в ответе коротко опиши, что сделал. Создание и удаление файлов пользователь подтверждает, если не разрешил это всегда в проекте. "
+            "а в ответе коротко опиши, что сделал. Готовый результат (проект, скрипт, документ, сборку) после проверки отдай через "
+            "share_files — пользователь скачает файл или ZIP-архив из чата; большой код текстом в ответ не вставляй. "
+            "Если у проекта есть свой репозиторий GitHub и пользователь просит отправить, используй github_push. Создание и удаление файлов пользователь подтверждает, если не разрешил это всегда в проекте. "
             "Если пользователь отклонил действие, не повторяй его без изменений."
         )
         if can_exec:

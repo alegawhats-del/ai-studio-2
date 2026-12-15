@@ -357,6 +357,89 @@ def zip_dir(d: str) -> str:
     return out
 
 
+SHARE_SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist-newstyle"}
+SHARE_SKIP_FILES = (".env", ".env.local", ".env.production", "id_rsa", "id_ed25519", ".netrc", ".pypirc", ".npmrc")
+SHARE_MAX = 500 * 1024 * 1024  # больше полугигабайта архивом в чат не отдаём
+
+
+def _share_name(name: str, default: str) -> str:
+    name = re.sub(r"[^\w.\- ]+", "", (name or "").strip(), flags=re.U).strip(" .") or default
+    return name[:80]
+
+
+def share_files(ws: str, user: dict, paths, archive: str = "", secrets: bool = False) -> dict:
+    """Отдать пользователю файлы из рабочей папки: один файл — как есть, несколько файлов или папка — одним ZIP.
+    Возвращает {"fid","name","mime","size","count","skipped"}. Секреты (.env, ключи) в архив не кладём, если secrets=False."""
+    import mimetypes
+    import shutil
+    import uuid as _uuid
+    import zipfile
+
+    if isinstance(paths, str):
+        paths = [x.strip() for x in re.split(r"[,\n]", paths) if x.strip()]
+    paths = [p for p in (paths or []) if str(p).strip()] or ["."]
+    root = os.path.realpath(ws)
+    full = []
+    for rel in paths[:200]:
+        p = safe_path(ws, str(rel))
+        if not os.path.exists(p):
+            raise RuntimeError(f"{rel}: нет такого файла или папки в рабочей папке")
+        full.append(p)
+    out_dir = db.user_dir(user["id"])
+    fid = _uuid.uuid4().hex
+    skipped = []
+
+    def secret(fname: str) -> bool:
+        return not secrets and (fname in SHARE_SKIP_FILES or fname.endswith((".pem", ".key")) or fname.startswith(".env."))
+
+    single = len(full) == 1 and os.path.isfile(full[0]) and not archive
+    if single:
+        src = full[0]
+        if secret(os.path.basename(src)):
+            raise RuntimeError("Это файл с секретами: отдаю его только по прямой просьбе пользователя (secrets=true)")
+        name = os.path.basename(src)
+        dst = os.path.join(out_dir, f"{fid}{os.path.splitext(name)[1]}")
+        shutil.copyfile(src, dst)
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        count = 1
+    else:
+        base = full[0] if len(full) == 1 and os.path.isdir(full[0]) else root
+        default = os.path.basename(base.rstrip("/")) if base != root else "project"
+        name = _share_name(archive, default)
+        if not name.lower().endswith(".zip"):
+            name += ".zip"
+        dst = os.path.join(out_dir, f"{fid}.zip")
+        count, total = 0, 0
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            seen = set()
+            for p in full:
+                walk = [(os.path.dirname(p), [], [os.path.basename(p)])] if os.path.isfile(p) else os.walk(p)
+                for cur, dirs, files in walk:
+                    dirs[:] = [d for d in dirs if d not in SHARE_SKIP_DIRS]
+                    for f in files:
+                        fp = os.path.join(cur, f)
+                        if os.path.islink(fp) or fp in seen or os.path.realpath(fp) == os.path.realpath(dst):
+                            continue
+                        rel = os.path.relpath(fp, base if base != root else root)
+                        if secret(f):
+                            skipped.append(rel)
+                            continue
+                        seen.add(fp)
+                        total += os.path.getsize(fp)
+                        if total > SHARE_MAX:
+                            z.close()
+                            os.remove(dst)
+                            raise RuntimeError("Больше 500 МБ — слишком большой архив для чата. Отдай меньше (без данных и сборок) или отправь через github_push.")
+                        z.write(fp, os.path.join(os.path.splitext(name)[0], rel))
+                        count += 1
+        if not count:
+            os.remove(dst)
+            raise RuntimeError("Нечего упаковывать: файлов нет" + (" (все пропущены как секреты)" if skipped else ""))
+        mime = "application/zip"
+    db.add_file(fid, user["id"], dst, mime, "share", name)
+    return {"fid": fid, "name": name, "mime": mime, "size": os.path.getsize(dst), "count": count, "skipped": skipped[:20]}
+
+
 def delete_file(ws: str, rel: str) -> str:
     p = safe_path(ws, rel)
     if os.path.realpath(p) == os.path.realpath(ws):
@@ -1005,6 +1088,14 @@ def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner:
             _fn("view_image", "Посмотреть изображение из рабочей папки (png, jpg, webp, gif).", {"path": ("string", "Путь к изображению")}, ["path"]),
             _fn("write_file", "Создать или перезаписать файл в рабочей папке. Всегда передавай полное содержимое файла.",
                 {"path": ("string", "Путь к файлу, например app/main.py"), "content": ("string", "Полное содержимое файла")}, ["path", "content"]),
+            _fn("share_files", "Отдать пользователю готовый результат файлом для скачивания — карточка с кнопкой «Скачать» прямо в чате. "
+                "Один файл отдаётся как есть; несколько файлов или папка — одним ZIP-архивом (node_modules, .git, venv, кеши пропускаются, "
+                ".env и ключи — тоже). Вызывай, когда проект, скрипт, документ или сборка готовы и проверены: это вместо того, чтобы "
+                "вставлять большой код текстом в ответ.",
+                {"paths": ("string", "Что отдать: файлы и папки через запятую; «.» — вся рабочая папка"),
+                 "archive": ("string", "Имя архива, например shop-bot.zip; если задано, даже один файл упакуется в ZIP"),
+                 "secrets": ("boolean", "true — положить и .env/ключи; только если пользователь прямо попросил")},
+                ["paths"]),
         ]
         t += [
             _fn("delete_file", "Удалить файл или папку из рабочей папки. Пользователь должен подтвердить.",
@@ -1279,6 +1370,14 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
             raise RuntimeError("Нужен путь к изображению (png, jpg, webp, gif)")
         mime, b64 = image_for_model(p)
         return f"Изображение {args.get('path')} показано в следующем сообщении.", {"path": args.get("path", ""), "_image": {"mime": mime, "b64": b64}}
+    if name == "share_files":
+        r = share_files(ws, user, args.get("paths") or ".", args.get("archive") or "", bool(args.get("secrets")))
+        size = f"{r['size'] / 1048576:.1f} МБ" if r["size"] >= 1048576 else f"{max(1, r['size'] // 1024)} КБ"
+        text = (f"Готово: пользователь видит в чате карточку «{r['name']}» ({size}"
+                + (f", файлов: {r['count']}" if r["mime"] == "application/zip" else "") + ") с кнопкой «Скачать». "
+                + (f"Пропущены как секреты: {', '.join(r['skipped'])}. " if r["skipped"] else "")
+                + "Не повторяй код текстом: коротко скажи, что внутри и как запустить.")
+        return text, {"files": [{"fid": r["fid"], "mime": r["mime"], "path": r["name"], "size": r["size"], "count": r["count"]}], "skipped": r["skipped"]}
     if name == "write_file":
         rel = write_file(ws, args.get("path", ""), args.get("content", ""))
         return f"Файл сохранён: {rel} ({len((args.get('content') or '').encode())} байт)", {"path": rel}

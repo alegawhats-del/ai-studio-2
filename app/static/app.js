@@ -1441,6 +1441,7 @@ function stepLabel(p) {
     case "delete_file": return (p.status === "denied" ? "Не удалено: " : run ? "Удаляю " : "Удалил ") + b(a.path);
     case "update_plan": { const it = (p.meta && p.meta.plan) || a.items || []; return `${run ? "Обновляю план" : "Обновил план"}: ${it.filter((x) => x.status === "done").length} из ${it.length}`; }
     case "write_notes": return run ? "Записываю заметки" : "Записал заметки";
+    case "share_files": return (run ? "Упаковываю: " : p.status === "error" ? "Не упаковал: " : "Отдал файлом: ") + b((p.meta && p.meta.files && p.meta.files[0] && p.meta.files[0].path) || a.archive || a.paths || "");
     case "run_command": return (p.status === "denied" ? "Не выполнено: " : run ? "Выполняю: " : "Выполнил: ") + b(a.command);
     case "server_command": return (p.status === "denied" ? "Не выполнено на сервере: " : run ? "Выполняю на сервере: " : "Выполнил на сервере: ") + b(a.command);
     case "user_rules": return (a.action === "show" || !a.action ? "Посмотрел правила для " : p.status === "denied" ? "Правила не изменены для " : run ? "Меняю правила для " : "Изменил правила для ") + b(a.username);
@@ -1510,6 +1511,7 @@ function genMedia(files) {
   const grid = el("div", "media-grid gen-media" + (files.length === 1 ? " single" : ""));
   for (const f of files) {
     const url = `/files/${f.fid}`, isVideo = (f.mime || "").startsWith("video/");
+    if (!isVideo && !/^image\//.test(f.mime || "")) { grid.classList.add("files-only"); grid.appendChild(fileCard(f, url)); continue; }
     const card = el("div", "media");
     if (isVideo) { const v = el("video"); v.src = url; v.controls = true; v.playsInline = true; v.loop = true; v.preload = "metadata"; card.appendChild(v); }
     else { const img = el("img"); img.src = url; img.loading = "lazy"; img.alt = f.path; img.onclick = () => openLightbox(url); card.appendChild(img); }
@@ -1525,6 +1527,18 @@ function genMedia(files) {
     grid.appendChild(card);
   }
   return grid;
+}
+
+// готовый файл или архив от агента: имя, размер, кнопка «Скачать»
+function fileCard(f, url) {
+  const card = el("div", "file-card");
+  const zip = /zip/.test(f.mime || "") || /\.zip$/i.test(f.path || "");
+  card.innerHTML = `<div class="fc-ico">${zip ? "ZIP" : esc(((f.path || "").split(".").pop() || "file").slice(0, 4).toUpperCase())}</div>
+    <div class="fc-body"><div class="fc-name">${esc(f.path || "файл")}</div>
+    <div class="fc-meta">${f.size ? fmtSize(f.size) : ""}${zip && f.count ? ` · файлов: ${f.count}` : ""}</div></div>`;
+  const dl = el("a", "btn btn-sm btn-accent"); dl.href = url + "?download=1"; dl.setAttribute("download", f.path || ""); dl.innerHTML = icon("download") + "Скачать";
+  card.appendChild(dl);
+  return card;
 }
 
 function renderApproval(p, m) {
