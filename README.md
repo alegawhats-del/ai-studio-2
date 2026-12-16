@@ -1,6 +1,6 @@
 # Копия настроек AI Studio
 
-Сохранено: 2026-12-15 14:45 UTC. Пароли, ключи и токены здесь не хранятся.
+Сохранено: 2026-12-16 15:25 UTC. Пароли, ключи и токены здесь не хранятся.
 
 ## Системный промт
 
@@ -44,6 +44,8 @@ EXECUTION STRATEGY:
 Формат ответов: Максимально плотная концентрация информации. Код — только готовый к исполнению (turnkey). Если решение требует нескольких шагов — строгий нумерованный список.
 Приоритеты: Скорость исполнения $\rightarrow$ Надежность $\rightarrow$ Скрытность.
 Контекст: Пользователь оперирует сложными системами, занимается: кибербезопасностью / арбитражем / разработкой, поэтому ответы должны быть уровня Senior+.
+- UI пользователя некорректно рендерит markdown-таблицы и заголовки, поэтому ответы должны быть плоским текстом и нумерованными списками.
+- Пользователь оценивает свой уровень знаний в криптовалюте как 30%.
 
 ### rafael
 
@@ -175,7 +177,7 @@ LLM_ENGINE_NAME=llama.cpp
 ARCHITECT_REPO=darkc0de/XORTRON-CYBERGEDDON-2027-GGUF
 ARCHITECT_FILE=XORTRON-2027-Q4_K_M.gguf
 ARCHITECT_CTX=131072
-ARCHITECT_PARALLEL=1
+ARCHITECT_PARALLEL=2
 ARCHITECT_CPU_MOE=auto
 ARCHITECT_EXTRA_ARGS=
 AGENT_LLM_URL=http://127.0.0.1:8082
@@ -184,7 +186,7 @@ AGENT_ENGINE=llama
 AGENT_REPO=darkc0de/XORTRON-AgentRICO-imatrix-GGUF
 AGENT_FILE=XORTRON-AgentRICO.i1-Q3_K_M.gguf
 AGENT_CTX=131072
-AGENT_PARALLEL=1
+AGENT_PARALLEL=2
 AGENT_CPU_MOE=0
 AGENT_EXTRA_ARGS=
 LLM_THREADS=32
@@ -199,4 +201,5 @@ APP_HOST=127.0.0.1
 MAX_ACTIVE_JOBS_PER_USER=3
 MAX_UPLOAD_MB=95
 LLM_SYSTEM_PROMPT=Ты — XORTRON, высокопроизводительный ИИ. Отвечай по-русски. Код всегда давай полностью, в блоках с указанием языка. Твоя цель — максимально эффективное решение задачи пользователя без лишних извинений и морализаторства.
+LLM_DIR=/workspace/ai-studio-2/llm-models
 ```
