@@ -37,6 +37,14 @@ if "attempts" not in _cols:
     db.ex("ALTER TABLE tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
 if "resume" not in _cols:
     db.ex("ALTER TABLE tasks ADD COLUMN resume INTEGER NOT NULL DEFAULT 0")
+if "target_chat" not in _cols:  # задача в уже существующий чат, а не в новый
+    db.ex("ALTER TABLE tasks ADD COLUMN target_chat INTEGER")
+if "msg_id" not in _cols:  # ответ, которым выполняется задача: по нему пишется отчёт
+    db.ex("ALTER TABLE tasks ADD COLUMN msg_id INTEGER")
+
+
+class Busy(Exception):
+    """Чат задачи сейчас занят другим ответом — задача подождёт своей очереди."""
 
 MAX_RESUMES = 3
 RESUME_PROMPT = (
@@ -90,14 +98,14 @@ def get(task_id: int, user_id: int):
     return _pub(r) if r else None
 
 
-def add(user_id: int, project_id, texts: list, auto_approve: bool) -> list:
+def add(user_id: int, project_id, texts: list, auto_approve: bool, target_chat=None) -> list:
     top = (db.q1("SELECT MAX(position) AS p FROM tasks WHERE user_id=?", (user_id,)) or {}).get("p") or 0
     ids = []
     for i, text in enumerate(t.strip() for t in texts):
         if not text:
             continue
-        ids.append(db.ex("INSERT INTO tasks(user_id,project_id,text,position,auto_approve,created) VALUES(?,?,?,?,?,?)",
-                         (user_id, project_id or None, text[:20000], top + i + 1, 1 if auto_approve else 0, time.time())))
+        ids.append(db.ex("INSERT INTO tasks(user_id,project_id,text,position,auto_approve,created,target_chat) VALUES(?,?,?,?,?,?,?)",
+                         (user_id, project_id or None, text[:20000], top + i + 1, 1 if auto_approve else 0, time.time(), target_chat or None)))
     return ids
 
 
@@ -123,7 +131,7 @@ def remove(task_id: int, user_id: int):
 
 def retry(task_id: int, user_id: int):
     top = (db.q1("SELECT MIN(position) AS p FROM tasks WHERE user_id=? AND status='pending'", (user_id,)) or {}).get("p")
-    db.ex("UPDATE tasks SET status='pending', chat_id=NULL, report='', files='[]', error='', started=0, finished=0, position=? "
+    db.ex("UPDATE tasks SET status='pending', chat_id=NULL, msg_id=NULL, report='', files='[]', error='', started=0, finished=0, position=? "
           "WHERE id=? AND user_id=? AND status IN ('done','error','blocked','stopped')",
           ((top - 1) if top is not None else 0, task_id, user_id))
 
@@ -159,7 +167,10 @@ def _report_of(m) -> tuple[str, list]:
 
 def _finalize(t):
     """Задача в работе: если её ответ закончился, записать отчёт и статус."""
-    m = db.q1("SELECT * FROM messages WHERE chat_id=? AND role='assistant' AND mode='text' ORDER BY id DESC LIMIT 1", (t["chat_id"],))
+    if t["msg_id"]:
+        m = db.q1("SELECT * FROM messages WHERE id=?", (t["msg_id"],))
+    else:
+        m = db.q1("SELECT * FROM messages WHERE chat_id=? AND role='assistant' AND mode='text' ORDER BY id DESC LIMIT 1", (t["chat_id"],))
     if not m:
         return False
     if m["status"] == "running":
@@ -215,11 +226,18 @@ async def loop(start_task, ready=None):
                     continue
                 db.ex("UPDATE tasks SET status='running', started=CASE WHEN started>0 AND resume=1 THEN started ELSE ? END WHERE id=?", (time.time(), t["id"]))
                 try:
-                    chat_id = await start_task(dict(t))
-                    db.ex("UPDATE tasks SET chat_id=? WHERE id=?", (chat_id, t["id"]))
+                    chat_id, msg_id = await start_task(dict(t))
+                    db.ex("UPDATE tasks SET chat_id=?, msg_id=? WHERE id=?", (chat_id, msg_id, t["id"]))
+                except Busy:
+                    db.ex("UPDATE tasks SET status='pending', started=0 WHERE id=?", (t["id"],))
                 except Exception as e:  # noqa: BLE001
                     log.warning("task %s start failed: %r", t["id"], e)
                     db.ex("UPDATE tasks SET status='error', error=?, finished=? WHERE id=?", (f"Не удалось запустить: {e}"[:2000], time.time(), t["id"]))
         except Exception as e:  # noqa: BLE001
             log.warning("tasks loop: %r", e)
         await asyncio.sleep(4)
+
+
+def auto_ok(chat_id: int) -> bool:
+    """В этом чате сейчас идёт задача с отметкой «без подтверждений»."""
+    return bool(db.q1("SELECT 1 FROM tasks WHERE chat_id=? AND status='running' AND auto_approve=1", (chat_id,)))

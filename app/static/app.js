@@ -2634,10 +2634,23 @@ async function renderTasks(body) {
   const form = el("div", "task-form");
   const ta = el("textarea", "field"); ta.rows = 4; ta.placeholder = "Например: добавь в бота команду /stats с числом заявок за сегодня\n\nПотом: напиши тесты к авторизации";
   const row = el("div", "task-form-row");
+  // куда: в чат, где ты сейчас, в другой чат или каждую задачу — в новый чат
+  const whereSel = el("select", "field");
+  const cur = state.chatId && (state.chats || []).find((c) => c.id === state.chatId);
+  if (cur) whereSel.append(new Option("В этот чат: " + (cur.title || "без названия").slice(0, 60), "chat:" + cur.id));
+  whereSel.append(new Option("Каждую задачу — в новый чат", "new"));
+  const others = (state.chats || []).filter((c) => !cur || c.id !== cur.id).slice(0, 40);
+  if (others.length) {
+    const g = document.createElement("optgroup"); g.label = "В другой чат";
+    for (const c of others) g.append(new Option((c.title || "без названия").slice(0, 60), "chat:" + c.id));
+    whereSel.append(g);
+  }
   const projSel = el("select", "field");
   projSel.append(new Option("Без проекта", ""));
   for (const p of state.projects || []) projSel.append(new Option("Проект: " + p.name, p.id));
   projSel.value = state.projectId || "";
+  const syncWhere = () => { projSel.hidden = whereSel.value !== "new"; };
+  whereSel.onchange = syncWhere; syncWhere();
   const auto = el("label", "task-auto");
   const cb = el("input"); cb.type = "checkbox"; cb.checked = true;
   auto.append(cb, el("span", "", "Без подтверждений: создавать файлы и запускать команды в рабочей папке задачи без вопросов (иначе задача остановится и будет ждать тебя)"));
@@ -2645,12 +2658,17 @@ async function renderTasks(body) {
   add.onclick = async () => {
     if (!ta.value.trim()) return ta.focus();
     add.disabled = true;
-    try { tasksData = await api("/api/tasks", { json: { text: ta.value, project_id: projSel.value ? Number(projSel.value) : null, auto_approve: cb.checked } }); ta.value = ""; draw(); toast("Задачи в очереди: студия возьмёт их по порядку"); }
+    const toChat = whereSel.value.startsWith("chat:") ? Number(whereSel.value.slice(5)) : null;
+    try {
+      tasksData = await api("/api/tasks", { json: { text: ta.value, project_id: !toChat && projSel.value ? Number(projSel.value) : null, chat_id: toChat, auto_approve: cb.checked } });
+      ta.value = ""; draw();
+      toast(toChat ? "Задачи в очереди: выполнятся в выбранном чате по порядку" : "Задачи в очереди: студия возьмёт их по порядку");
+    }
     catch (e) { toast(e.message, true); }
     add.disabled = false;
   };
   ta.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) add.click(); };
-  row.append(projSel, add);
+  row.append(whereSel, projSel, add);
   form.append(ta, auto, row);
   const head = el("div", "task-head");
   const list = el("div", "task-list");
@@ -2676,7 +2694,8 @@ async function renderTasks(body) {
       const [label, cls] = TASK_ST[t.status] || [t.status, ""];
       const card = el("div", "task-card " + cls);
       const top = el("div", "task-top");
-      const proj = t.project_id ? ((state.projects || []).find((p) => p.id === t.project_id) || {}).name : "";
+      const tc = t.target_chat && (state.chats || []).find((c) => c.id === t.target_chat);
+      const proj = t.target_chat ? "в чат: " + ((tc && tc.title) || "#" + t.target_chat) : t.project_id ? ((state.projects || []).find((p) => p.id === t.project_id) || {}).name : "";
       const when = t.status === "running" ? fmtDur(Date.now() / 1000 - t.started) : t.finished ? new Date(t.finished * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + (t.started ? ` · ${fmtDur(t.finished - t.started)}` : "") : "";
       top.innerHTML = `<span class="task-st">${label}</span><span class="task-title">${esc(t.title)}</span><span class="task-meta">${esc([proj, t.auto_approve ? "" : "с подтверждениями", when].filter(Boolean).join(" · "))}</span>`;
       card.append(top);

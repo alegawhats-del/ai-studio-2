@@ -1114,34 +1114,42 @@ async def _dequeue(chat_id: int):
                 return  # дальше очередь продолжит on_finish после этого ответа
 
 
-async def _start_task(t: dict) -> int:
-    """Запустить задачу из списка: свой чат (в проекте задачи, если он есть), режим агента, сообщение с задачей."""
+def _last_reply_id(chat_id: int):
+    r = db.q1("SELECT id FROM messages WHERE chat_id=? AND role='assistant' AND mode='text' ORDER BY id DESC LIMIT 1", (chat_id,))
+    return r["id"] if r else None
+
+
+async def _start_task(t: dict):
+    """Запустить задачу из списка: в выбранный чат или в новый (в проекте задачи, если он есть), режим агента.
+    Возвращает (чат, ответ)."""
     u = db.get_user(t["user_id"])
     if not u:
         raise RuntimeError("пользователь удалён")
+    target = t.get("chat_id") if t.get("resume") else t.get("target_chat")
+    if target:
+        chat = db.get_chat_any(target)
+        if not chat or chat["user_id"] != u["id"]:
+            raise RuntimeError("Чат задачи удалён")
+        if chat_busy(chat["id"]):
+            raise tasks.Busy()  # в чате идёт другой ответ: задача подождёт, пока он закончится
+        db.ex("UPDATE tasks SET chat_id=?, resume=0 WHERE id=?", (chat["id"], t["id"]))
+        text = tasks.RESUME_PROMPT if t.get("resume") else tasks.TASK_PROMPT + t["text"].strip()
+        data = SendIn(mode="text", content=text, options={"agent": True})
+        um = _save_user_message(chat, data, u, _validate_send(chat, data, u))
+        await _reply(chat, u, um)
+        return chat["id"], _last_reply_id(chat["id"])
     project_id = t.get("project_id")
     if project_id and not db.get_project(project_id, u["id"]):
         project_id = None
-    if t.get("resume") and t.get("chat_id") and db.get_chat_any(t["chat_id"]):
-        # продолжение после перезапуска: тот же чат, та же рабочая папка, история и план на месте
-        cid = t["chat_id"]
-        db.ex("UPDATE tasks SET resume=0 WHERE id=?", (t["id"],))
-        chat = db.get_chat_any(cid)
-        data = SendIn(mode="text", content=tasks.RESUME_PROMPT, options={"agent": True})
-        um = _save_user_message(chat, data, u, _validate_send(chat, data, u))
-        await _reply(chat, u, um)
-        return cid
     title = "Задача: " + ((t["text"].strip().splitlines() or ["без названия"])[0])[:100]
     cid = db.create_chat(u["id"], title, project_id)
-    if t.get("auto_approve"):
-        # человек сам отметил «без подтверждений» для этой задачи: файлы и команды — только в рабочей папке, без вопросов
-        db.ex("UPDATE chats SET always_allow=1 WHERE id=?", (cid,))
+    db.ex("UPDATE tasks SET chat_id=? WHERE id=?", (cid, t["id"]))
     chat = db.get_chat_any(cid)
     data = SendIn(mode="text", content=tasks.TASK_PROMPT + t["text"].strip(), options={"agent": True})
     content = _validate_send(chat, data, u)
     um = _save_user_message(chat, data, u, content)
     await _reply(chat, u, um)
-    return cid
+    return cid, _last_reply_id(cid)
 
 
 # ---------------- навыки ----------------
@@ -1190,6 +1198,7 @@ class TaskIn(BaseModel):
     text: str = ""
     project_id: int | None = None
     auto_approve: bool = True
+    chat_id: int | None = None  # выполнить в этом чате, а не в новом
 
 
 class TaskPatch(BaseModel):
@@ -1206,12 +1215,18 @@ async def tasks_list(u=Depends(current_user)):
 async def tasks_add(data: TaskIn, u=Depends(current_user)):
     if data.project_id and not db.get_project(data.project_id, u["id"]):
         raise HTTPException(404, "Проект не найден")
+    project_id = data.project_id
+    if data.chat_id:
+        c = db.get_chat_any(data.chat_id)
+        if not c or c["user_id"] != u["id"]:
+            raise HTTPException(404, "Чат не найден")
+        project_id = c["project_id"]
     # несколько задач — блоки через пустую строку
     import re as _re
     texts = [x.strip() for x in _re.split(r"\n\s*\n", data.text or "") if x.strip()]
     if not texts:
         raise HTTPException(400, "Напиши задачу")
-    tasks.add(u["id"], data.project_id, texts[:50], data.auto_approve)
+    tasks.add(u["id"], project_id, texts[:50], data.auto_approve, data.chat_id)
     return await tasks_list(u)
 
 

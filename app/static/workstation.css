@@ -308,3 +308,5 @@ html[data-theme="light"] .hljs-deletion { color: #82071E; background-color: #FFE
 .skill-card.off { opacity: .5; }
 .skill-desc { margin-top: 6px; font-size: 13.5px; color: var(--text-2); }
 .skill-edit { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--agent, #C6F24E); border-radius: 14px; }
+.task-form-row { flex-wrap: wrap; }
+.task-form-row select[hidden] { display: none; }

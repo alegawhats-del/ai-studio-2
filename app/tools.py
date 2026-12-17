@@ -1293,7 +1293,10 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         return False
     if name in ALWAYS_OK and ctx and ctx.get("chat_id"):
         c = db.q1("SELECT always_allow FROM chats WHERE id=?", (ctx["chat_id"],))
-        if c and c["always_allow"]:  # разрешено для этого чата (например, задача с отметкой «без подтверждений»)
+        if c and c["always_allow"]:  # разрешено для этого чата
+            return False
+        from . import tasks as _tasks
+        if _tasks.auto_ok(ctx["chat_id"]):  # идёт задача, которой ты разрешил работать без подтверждений
             return False
     if name in ALWAYS_OK and ctx and ctx.get("project_id"):
         p = db.get_project(ctx["project_id"])
