@@ -3924,7 +3924,26 @@ async function renderDiag(body) {
   };
 }
 
-/* просмотр чатов сотрудника (только главный администратор) */
+/* скачать архив выгрузки: чат или все чаты сотрудника */
+async function downloadExport(url, btn) {
+  const old = btn ? btn.innerHTML : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Собираю архив…"; }
+  try {
+    const r = await fetch(url, { credentials: "same-origin" });
+    if (!r.ok) { let m = "Не удалось выгрузить"; try { m = (await r.json()).detail || m; } catch (_) {} throw new Error(m); }
+    const cd = r.headers.get("Content-Disposition") || "";
+    const mm = cd.match(/filename\*=UTF-8''([^;]+)/);
+    const name = mm ? decodeURIComponent(mm[1]) : "chat.zip";
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+  } catch (e) { toast(e.message, true); }
+  if (btn) { btn.disabled = false; btn.innerHTML = old; }
+}
+
+/* просмотр чатов сотрудника */
 async function renderUserChats(body, u) {
   body.innerHTML = "";
   const back = el("button", "btn btn-ghost btn-sm", "← К пользователям");
@@ -3933,13 +3952,24 @@ async function renderUserChats(body, u) {
   let chats = [];
   try { chats = await api(`/api/admin/users/${u.id}/chats`); } catch (e) { return toast(e.message, true); }
   if (!chats.length) body.appendChild(el("p", "help", "Чатов пока нет."));
+  if (state.me.is_owner && chats.length) {
+    const all = el("button", "btn btn-sm");
+    all.innerHTML = icon("download") + "Скачать все чаты архивом";
+    all.onclick = () => downloadExport(`/api/admin/users/${u.id}/export`, all);
+    body.appendChild(all);
+  }
   for (const c of chats) {
-    const row = el("button", "list-row as-btn");
+    const wrap = el("div", "list-row");
+    const row = el("button", "list-row as-btn grow");
     const g = el("div", "grow");
     g.append(el("div", "", c.title), el("div", "sub", `${new Date(c.updated * 1000).toLocaleString("ru")} · сообщений: ${c.n}`));
     row.appendChild(g);
     row.onclick = () => renderChatView(body, u, c);
-    body.appendChild(row);
+    wrap.appendChild(row);
+    if (state.me.is_owner) {
+      wrap.appendChild(iconBtn("download", "Скачать чат целиком: переписка, файлы и рабочая папка", () => { toast("Собираю архив…"); downloadExport(`/api/admin/chats/${c.id}/export`); }));
+    }
+    body.appendChild(wrap);
   }
 }
 async function renderChatView(body, u, c) {
@@ -3947,6 +3977,13 @@ async function renderChatView(body, u, c) {
   const back = el("button", "btn btn-ghost btn-sm", `← Чаты: ${u.username}`);
   back.onclick = () => renderUserChats(body, u);
   body.append(back, el("h3", "form-h", c.title));
+  if (state.me.is_owner) {
+    const dl = el("button", "btn btn-sm");
+    dl.innerHTML = icon("download") + "Скачать чат целиком";
+    dl.title = "Архив: переписка (chat.md), все прикреплённые и выданные файлы, рабочая папка чата";
+    dl.onclick = () => downloadExport(`/api/admin/chats/${c.id}/export`, dl);
+    body.appendChild(dl);
+  }
   let r;
   try { r = await api(`/api/admin/chats/${c.id}/messages`); } catch (e) { return toast(e.message, true); }
   const box = el("div", "ro-thread");
@@ -4009,10 +4046,15 @@ async function renderUsers(body) {
     }
     if (owner && !u.is_owner) {
       const lab = el("span", "sub", "админ");
-      lab.title = "Администратор управляет пользователями, интернетом агента и воркфлоу. Чаты сотрудников видит только главный администратор.";
+      lab.title = "Администратор управляет пользователями, интернетом агента и воркфлоу.";
       row.append(lab, switchBtn(u.is_admin, async (v) => { await api(`/api/admin/users/${u.id}`, { method: "PATCH", json: { is_admin: v } }); renderUsers(body); }));
+      if (u.is_admin) {
+        const lv = el("span", "sub", "чаты");
+        lv.title = "Может открывать чаты сотрудников. Выключено — не видит ни чатов, ни этой возможности.";
+        row.append(lv, switchBtn(u.view_chats, (v) => api(`/api/admin/users/${u.id}`, { method: "PATCH", json: { view_chats: v } })));
+      }
     }
-    if (owner) row.appendChild(iconBtn("eye", "Посмотреть чаты", () => renderUserChats(body, u)));
+    if (owner || (state.me.view_chats && !u.is_owner)) row.appendChild(iconBtn("eye", "Посмотреть чаты", () => renderUserChats(body, u)));
     if (owner) row.appendChild(iconBtn("edit", "Правила для этого сотрудника", () => renderUserRules(body, u)));
     if (manageable && u.totp_enabled) row.appendChild(iconBtn("shield", "Снять двухфакторную защиту", async () => {
       if (!(await dialog({ text: `Снять двухфакторную защиту с ${u.username}? Вход останется только по паролю, пока пользователь не настроит её заново.`, ok: "Снять", danger: true }))) return;

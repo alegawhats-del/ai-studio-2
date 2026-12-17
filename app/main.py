@@ -165,6 +165,16 @@ def owner_user(u=Depends(current_user)):
     return u
 
 
+def can_view_chats(u) -> bool:
+    return is_owner(u) or bool(u["is_admin"] and u.get("view_chats"))
+
+
+def chats_viewer(u=Depends(current_user)):
+    if not can_view_chats(u):
+        raise HTTPException(404, "Не найдено")
+    return u
+
+
 def _public_user(u):
     return {
         "id": u["id"],
@@ -175,6 +185,7 @@ def _public_user(u):
         "instructions": u.get("instructions", ""),
         "github": _mask(u.get("github_token", "")),
         "totp": bool(u.get("totp_enabled")),
+        "view_chats": can_view_chats(u),
         "llm_model": llm.LLM_MODEL,
     }
 
@@ -864,7 +875,8 @@ async def upload(files: list[UploadFile] = File(...), u=Depends(current_user)):
 @app.get("/files/{fid}")
 async def get_file(fid: str, download: int = 0, u=Depends(current_user)):
     f = db.get_file(fid)
-    if not f or (f["user_id"] != u["id"] and not is_owner(u)) or not os.path.exists(f["path"]):
+    if not f or not os.path.exists(f["path"]) or (
+            f["user_id"] != u["id"] and not is_owner(u) and not (can_view_chats(u) and f["user_id"] != db.owner_id())):
         raise HTTPException(404, "Файл не найден")
     name = f["name"] or os.path.basename(f["path"])
     inline = f["mime"].startswith(("image/", "video/", "audio/")) and f["mime"] != "image/svg+xml"
@@ -2087,12 +2099,22 @@ class PasswordIn(BaseModel):
 class UserPatch(BaseModel):
     can_exec: bool | None = None
     is_admin: bool | None = None
+    view_chats: bool | None = None
 
 
 @app.get("/api/admin/users")
 async def admin_users(a=Depends(admin_user)):
     oid = db.owner_id()
-    return [dict(u, is_owner=u["id"] == oid) for u in db.list_users()]
+    own = is_owner(a)
+    out = []
+    for u in db.list_users():
+        d = dict(u, is_owner=u["id"] == oid)
+        if own:
+            d["view_chats"] = bool(d.get("view_chats"))
+        else:
+            d.pop("view_chats", None)
+        out.append(d)
+    return out
 
 
 @app.post("/api/admin/users")
@@ -2120,6 +2142,10 @@ async def admin_patch_user(uid: int, data: UserPatch, a=Depends(admin_user)):
         if uid == db.owner_id():
             raise HTTPException(400, "Главного администратора понизить нельзя")
         db.set_user_flag(uid, "is_admin", 1 if data.is_admin else 0)
+    if data.view_chats is not None:
+        if not is_owner(a) or uid == db.owner_id():
+            raise HTTPException(404, "Не найдено")
+        db.set_user_flag(uid, "view_chats", 1 if data.view_chats else 0)
     return _public_user(db.get_user(uid))
 
 
@@ -2141,16 +2167,46 @@ async def admin_reset_2fa(uid: int, a=Depends(admin_user)):
 
 
 @app.get("/api/admin/users/{uid}/chats")
-async def admin_user_chats(uid: int, a=Depends(owner_user)):
+async def admin_user_chats(uid: int, a=Depends(chats_viewer)):
+    if uid == db.owner_id() and not is_owner(a):
+        raise HTTPException(404, "Не найдено")
     return db.list_chats_admin(uid)
 
 
 @app.get("/api/admin/chats/{cid}/messages")
-async def admin_chat_messages(cid: int, a=Depends(owner_user)):
+async def admin_chat_messages(cid: int, a=Depends(chats_viewer)):
     c = db.get_chat_any(cid)
-    if not c:
+    if not c or (c["user_id"] == db.owner_id() and not is_owner(a)):
         raise HTTPException(404, "Чат не найден")
     return {"chat": {"id": c["id"], "title": c["title"], "username": c["username"]}, "messages": [_public_message(m) for m in db.list_messages(cid)]}
+
+
+def _zip_file_response(path: str, name: str):
+    from urllib.parse import quote
+
+    from starlette.background import BackgroundTask
+    return FileResponse(path, media_type="application/zip", background=BackgroundTask(os.remove, path),
+                        headers={"Content-Disposition": f"attachment; filename=\"chat.zip\"; filename*=UTF-8''{quote(name)}"})
+
+
+@app.get("/api/admin/chats/{cid}/export")
+async def admin_chat_export(cid: int, a=Depends(owner_user)):
+    from . import chat_export
+    try:
+        path, name = await asyncio.to_thread(chat_export.export_chat, cid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return _zip_file_response(path, name)
+
+
+@app.get("/api/admin/users/{uid}/export")
+async def admin_user_export(uid: int, a=Depends(owner_user)):
+    from . import chat_export
+    try:
+        path, name = await asyncio.to_thread(chat_export.export_user, uid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return _zip_file_response(path, name)
 
 
 @app.get("/api/admin/cloud")

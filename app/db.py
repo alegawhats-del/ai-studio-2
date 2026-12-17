@@ -96,7 +96,8 @@ def _migrate():
     adds = {
         "users": [("can_exec", "INTEGER NOT NULL DEFAULT 0"), ("instructions", "TEXT NOT NULL DEFAULT ''"), ("github_token", "TEXT NOT NULL DEFAULT ''"), ("github_repos", "TEXT NOT NULL DEFAULT '{}'"),
                   ("totp_secret", "TEXT NOT NULL DEFAULT ''"), ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
-                  ("last_seen", "REAL NOT NULL DEFAULT 0"), ("admin_rules", "TEXT NOT NULL DEFAULT ''")],
+                  ("last_seen", "REAL NOT NULL DEFAULT 0"), ("admin_rules", "TEXT NOT NULL DEFAULT ''"),
+                  ("view_chats", "INTEGER NOT NULL DEFAULT 0")],
         "messages": [("parts", "TEXT NOT NULL DEFAULT '[]'"), ("trace", "TEXT NOT NULL DEFAULT '[]'"),
                      ("rating", "INTEGER NOT NULL DEFAULT 0"), ("ideal", "TEXT NOT NULL DEFAULT ''"), ("rated_by", "INTEGER")],
         "chats": [("opts", "TEXT NOT NULL DEFAULT ''"), ("summary", "TEXT NOT NULL DEFAULT ''"), ("summary_upto", "INTEGER NOT NULL DEFAULT 0"),
@@ -183,15 +184,15 @@ def delete_user(user_id: int):
 
 
 def list_users():
-    return q("SELECT id,username,is_admin,can_exec,totp_enabled,created FROM users ORDER BY id")
+    return q("SELECT id,username,is_admin,can_exec,view_chats,totp_enabled,created FROM users ORDER BY id")
 
 
 def get_user(user_id: int):
-    return q1("SELECT id,username,is_admin,can_exec,instructions,admin_rules,github_token,github_repos,totp_enabled FROM users WHERE id=?", (user_id,))
+    return q1("SELECT id,username,is_admin,can_exec,view_chats,instructions,admin_rules,github_token,github_repos,totp_enabled FROM users WHERE id=?", (user_id,))
 
 
 def set_user_flag(user_id: int, field: str, value):
-    if field not in ("can_exec", "is_admin", "instructions", "github_token", "github_repos", "totp_secret", "totp_enabled", "admin_rules"):
+    if field not in ("can_exec", "is_admin", "view_chats", "instructions", "github_token", "github_repos", "totp_secret", "totp_enabled", "admin_rules"):
         raise ValueError("bad field")
     ex(f"UPDATE users SET {field}=? WHERE id=?", (value, user_id))
 
@@ -282,7 +283,7 @@ def session_user(token: str):
     if not token:
         return None
     row = q1(
-        "SELECT u.id,u.username,u.is_admin,u.can_exec,u.instructions,u.admin_rules,u.github_token,u.github_repos,u.totp_enabled FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?",
+        "SELECT u.id,u.username,u.is_admin,u.can_exec,u.view_chats,u.instructions,u.admin_rules,u.github_token,u.github_repos,u.totp_enabled FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?",
         (token, time.time()),
     )
     return row
