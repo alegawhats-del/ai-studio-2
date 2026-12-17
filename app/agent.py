@@ -443,6 +443,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
         since_plan = 0
         last_sig, repeats = "", 0
         _step = 0
+        toolcall_retries = 0
         while True:  # внешний круг: Архитектор может вернуть работу Агенту на доработку
 
             while _step < MAX_STEPS:
@@ -501,6 +502,17 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 except RuntimeError as e:
                     gate.release(held)
                     log.warning("LLM error chat=%s msg=%s: %s", chat_id, amid, e)
+                    # модель оборвала вызов инструмента (зациклилась на длинной строке): просим переписать короче, до 2 раз
+                    if llm.is_toolcall_error(e):
+                        if toolcall_retries < 2:
+                            toolcall_retries += 1
+                            trace.append({"role": "user", "content": llm.TOOLCALL_RETRY})
+                            yield {"type": "status", "text": "Вызов оборвался — прошу переписать короче"}
+                            _step -= 1
+                            continue
+                        raise RuntimeError("Модель несколько раз оборвала вызов инструмента на длинной строке. "
+                                           "Скорее всего, она пытается вставить в код длинный ключ или токен и зацикливается. "
+                                           "Попроси её читать такие строки из файла или переменной окружения, а не вписывать в код.") from e
                     if not llm.is_context_error(e):
                         raise
                     if not retried:

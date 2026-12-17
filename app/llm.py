@@ -644,6 +644,22 @@ def is_context_error(e) -> bool:
     return bool(CTX_ERR.search(str(e)))
 
 
+# Модель оборвала вызов инструмента на середине (часто — зациклилась на длинной строке: ключ, токен, base64),
+# и llama.cpp не смог разобрать JSON аргументов. Это не нехватка контекста — лечится повтором покороче.
+TOOLCALL_ERR = re.compile(r"parse tool call|tool call arguments as JSON|invalid string: missing closing|parse_error", re.I)
+
+
+def is_toolcall_error(e) -> bool:
+    return bool(TOOLCALL_ERR.search(str(e)))
+
+
+TOOLCALL_RETRY = ("[Твой прошлый вызов инструмента оборвался: ты начал печатать очень длинную строку и не закрыл её, "
+                  "похоже на зацикливание. Повтори шаг иначе: длинные строки (ключи, токены, куки, base64, URL с длинным "
+                  "ключом) НЕ вставляй в код и не передавай целиком — читай их из файла рядом или из переменной окружения, "
+                  "а в коде оставь только чтение. Большой файл пиши по частям. Сделай один аккуратный вызов и не повторяй "
+                  "один и тот же символ много раз подряд.]")
+
+
 def shrink_trace(trace: list, keep_last: int = 2, limit: int = 700) -> bool:
     """Обрезает старые результаты инструментов, когда шагов агента набралось слишком много."""
     tool_idx = [i for i, t in enumerate(trace) if t.get("role") == "tool" or isinstance(t.get("content"), list)]
