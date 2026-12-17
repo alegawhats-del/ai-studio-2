@@ -184,6 +184,8 @@ def _args_public(name, args, ws=None):
         return {k: (str(v)[:600]) for k, v in args.items() if k in ("action", "url", "ref", "selector", "text", "value", "submit", "full")}
     if name == "check_code":
         return {"paths": str(args.get("paths") or "")[:600]}
+    if name == "terminal":
+        return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys") if args.get(k)}
     if name == "use_skill":
         return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
     if name == "share_files":
@@ -217,7 +219,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
     job = msg["job"] or {}
     web = True  # интернет включён всегда, отдельной кнопки нет
     chat = db.q1("SELECT id,user_id,project_id FROM chats WHERE id=?", (chat_id,)) or {"id": chat_id, "user_id": user["id"], "project_id": None}
-    tctx = {"chat_id": chat_id, "project_id": chat.get("project_id")}
+    tctx = {"chat_id": chat_id, "project_id": chat.get("project_id"), "user_id": user["id"]}
     if tctx["project_id"]:
         opts = dict(opts, agent=True)
     agent_on = bool(opts.get("agent"))
@@ -439,6 +441,10 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 held = None
                 held_gate = gate
         retried = False
+        try:
+            tools.mark_ai_seen(ws)  # ручные правки пользователя модель увидела в этом ответе
+        except Exception:  # noqa: BLE001
+            pass
         calls = []
         since_plan = 0
         last_sig, repeats = "", 0

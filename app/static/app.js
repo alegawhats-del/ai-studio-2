@@ -1477,6 +1477,7 @@ function stepLabel(p) {
       if (act === "type") return "Браузер: ввожу " + b((a.value || "").slice(0, 60));
       if (act === "screenshot") return run ? "Браузер: делаю скриншот" : "Браузер: скриншот";
       if (act === "viewport") return "Браузер: окно " + b(a.value || "");
+      if (act === "handoff") return (run ? "Ждёт тебя в браузере: " : "Ты помог в браузере: ") + b(a.value || "");
       return "Браузер: " + ({ look: "смотрю страницу", scroll: "листаю", back: "назад", find: "ищу на странице", wait: "жду", select: "выбираю", eval: "выполняю JavaScript", close: "закрываю" }[act] || act);
     }
     case "check_code": return (run ? "Проверяю код: " : "Проверил код: ") + b(a.paths || "");

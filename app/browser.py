@@ -130,7 +130,8 @@ async def _reap():
     while True:
         await asyncio.sleep(30)
         now = time.time()
-        for cid in [c for c, s in _sessions.items() if now - s["used"] > IDLE]:
+        # не закрываем, пока человек смотрит в панели или управляет сам
+        for cid in [c for c, s in _sessions.items() if now - s["used"] > IDLE and not s.get("viewers") and not s.get("human") and not s.get("handoff")]:
             s = _sessions.pop(cid, None)
             if s:
                 await _close(s)
@@ -146,14 +147,16 @@ async def _session(chat_id: int) -> dict:
         if s:
             await _close(s)
             _sessions.pop(chat_id, None)
-        while len(_sessions) >= MAX_SESSIONS:  # освобождаем самый давний
-            old = min(_sessions, key=lambda c: _sessions[c]["used"])
+        while len(_sessions) >= MAX_SESSIONS:  # освобождаем самый давний (кроме тех, где человек)
+            free = [c for c in _sessions if not _sessions[c].get("viewers") and not _sessions[c].get("human")] or list(_sessions)
+            old = min(free, key=lambda c: _sessions[c]["used"])
             await _close(_sessions.pop(old))
         mgr, browser = await _launch()
         ctx = await browser.new_context(viewport={"width": 1366, "height": 860}, locale="ru-RU") if hasattr(browser, "new_context") else browser
         page = await ctx.new_page()
         page.set_default_timeout(20000)
-        s = {"mgr": mgr, "browser": browser, "page": page, "used": time.time()}
+        s = {"mgr": mgr, "browser": browser, "page": page, "used": time.time(), "viewers": 0, "human": False, "handoff": "",
+             "released": asyncio.Event()}
         _sessions[chat_id] = s
         if _reaper is None or _reaper.done():
             _reaper = asyncio.create_task(_reap())
@@ -240,6 +243,28 @@ async def run(args: dict, ws: str, chat_id: int, allow_local: bool):
     s = await _session(chat_id)
     page = s["page"]
     meta = {"action": action}
+    note = ""
+    if s.get("human") and action not in ("handoff", "ask_human"):
+        # браузером сейчас управляет человек в панели: ждём, пока он отдаст управление
+        t0 = time.time()
+        while s.get("human") and time.time() - t0 < 600:
+            await asyncio.sleep(1)
+        if s.get("human"):
+            raise RuntimeError("Браузером уже 10 минут управляет пользователь. Не трогай браузер: спроси в ответе, закончил ли он.")
+        note = "Пока ты ждал, браузером управлял пользователь — страница могла измениться.\n"
+        page = s["page"]
+    if action in ("handoff", "ask_human"):
+        ask = str(args.get("value") or args.get("text") or "Помоги в браузере").strip()[:300]
+        s["handoff"] = ask
+        s["released"].clear()
+        try:
+            await asyncio.wait_for(s["released"].wait(), 900)
+        except asyncio.TimeoutError:
+            s["handoff"] = ""
+            raise RuntimeError("Пользователь не взял браузер за 15 минут. Напиши в ответе, что нужно сделать вручную.")
+        s["handoff"] = ""
+        s["used"] = time.time()
+        return "Пользователь сделал, что ты просил, и отдал браузер.\n" + await _snapshot(s["page"]), dict(meta, url=s["page"].url, ask=ask)
     if action in ("open", "goto"):
         raw = str(args.get("url") or "").strip()
         local = raw and "://" not in raw and raw.lower().endswith((".html", ".htm")) and os.path.isfile(tools.safe_path(ws, raw))
@@ -312,4 +337,83 @@ async def run(args: dict, ws: str, chat_id: int, allow_local: bool):
             await page.goto("about:blank")
             raise RuntimeError("С диска открываются только файлы из рабочей папки")
     meta["url"] = page.url
-    return text, meta
+    return note + text, meta
+
+
+# ---------------- живой просмотр в панели и управление человеком ----------------
+
+def get(chat_id: int):
+    s = _sessions.get(chat_id)
+    return s if s and not s["page"].is_closed() else None
+
+
+async def ensure(chat_id: int) -> dict:
+    return await _session(chat_id)
+
+
+def live_state(chat_id: int) -> dict:
+    s = get(chat_id)
+    if not s:
+        return {"t": "state", "open": False}
+    vp = s["page"].viewport_size or {"width": 1366, "height": 860}
+    return {"t": "state", "open": True, "url": s["page"].url, "human": bool(s.get("human")), "handoff": s.get("handoff") or "",
+            "w": vp["width"], "h": vp["height"]}
+
+
+async def frame(chat_id: int, quality: int = 60):
+    s = get(chat_id)
+    if not s:
+        return None
+    try:
+        return await s["page"].screenshot(type="jpeg", quality=quality, timeout=4000, animations="allow")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def take(chat_id: int, on: bool):
+    s = get(chat_id)
+    if not s:
+        return
+    s["human"] = bool(on)
+    s["used"] = time.time()
+    if not on:
+        s["released"].set()
+
+
+async def human_input(chat_id: int, m: dict, ws: str, allow_local: bool):
+    """Действие человека из панели. Кликать и печатать можно только когда он взял управление; адрес и назад — всегда."""
+    t = m.get("t")
+    if t in ("goto", "back", "forward", "reload"):
+        s = await _session(chat_id)
+        page = s["page"]
+        if t == "goto":
+            raw = str(m.get("url") or "").strip()
+            local = raw and "://" not in raw and raw.lower().endswith((".html", ".htm")) and os.path.isfile(tools.safe_path(ws, raw))
+            url = "file://" + tools.safe_path(ws, raw) if local else _check_url(raw, allow_local)
+            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        elif t == "back":
+            await page.go_back(timeout=15000)
+        elif t == "forward":
+            await page.go_forward(timeout=15000)
+        else:
+            await page.reload(timeout=30000)
+        s["used"] = time.time()
+        return
+    s = get(chat_id)
+    if not s or not s.get("human"):
+        return
+    page = s["page"]
+    s["used"] = time.time()
+    if t == "click":
+        await page.mouse.click(float(m.get("x", 0)), float(m.get("y", 0)), button="right" if m.get("b") == 2 else "left",
+                               click_count=2 if m.get("dbl") else 1)
+    elif t == "move":
+        await page.mouse.move(float(m.get("x", 0)), float(m.get("y", 0)))
+    elif t == "wheel":
+        await page.mouse.wheel(0, max(-3000, min(3000, float(m.get("dy", 0)))))
+    elif t == "text":
+        await page.keyboard.type(str(m.get("text", ""))[:2000])
+    elif t == "key":
+        key = str(m.get("key", ""))[:40]
+        if key:
+            await page.keyboard.press(key)

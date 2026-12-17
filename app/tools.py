@@ -511,6 +511,37 @@ def safe_rel(ws: str, rel: str) -> str:
     return os.path.relpath(safe_path(ws, rel), os.path.realpath(ws))
 
 
+def _wskey(ws: str) -> str:
+    import hashlib
+    return hashlib.sha1(os.path.realpath(ws).encode()).hexdigest()[:16]
+
+
+def mark_human_edit(ws: str, rel: str):
+    """Человек вручную правил файл в редакторе панели: ИИ увидит это в следующем шаге."""
+    k = "hedit:" + _wskey(ws)
+    try:
+        d = json.loads(db.get_setting(k, "") or "{}")
+    except ValueError:
+        d = {}
+    d[rel] = time.time()
+    if len(d) > 200:
+        d = dict(sorted(d.items(), key=lambda x: x[1])[-200:])
+    db.set_setting(k, json.dumps(d, ensure_ascii=False))
+
+
+def human_edits_unseen(ws: str) -> list:
+    try:
+        d = json.loads(db.get_setting("hedit:" + _wskey(ws), "") or "{}")
+    except ValueError:
+        return []
+    seen = float(db.get_setting("hseen:" + _wskey(ws), "0") or 0)
+    return [p for p, t in sorted(d.items(), key=lambda x: x[1]) if t > seen]
+
+
+def mark_ai_seen(ws: str):
+    db.set_setting("hseen:" + _wskey(ws), str(time.time()))
+
+
 def list_files(ws: str, rel: str = "."):
     root = os.path.realpath(ws)
     start = safe_path(ws, rel)
@@ -1093,9 +1124,10 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
                 "элементы), click (ref — номер элемента, или selector, или text), type (ref/selector, value, submit=true — нажать Enter), "
                 "select (ref, value), scroll (value=down/up), back, find (value — строка для поиска в тексте), wait (value — мс), "
                 "screenshot (full=true — вся страница; картинку увидишь сам), viewport (value — размер окна, например 390x844 как телефон "
-                "или 1440x900), eval (value — JavaScript), close. "
+                "или 1440x900), eval (value — JavaScript), handoff (value — что попросить человека: пройти капчу, войти, ввести код; "
+                "ждёт, пока он сделает это в панели «Браузер» и отдаст управление), close. Пользователь видит браузер вживую. "
                 "После open и click получаешь список элементов с номерами — кликай по номеру.",
-                {"action": ("string", "open, look, click, type, select, scroll, back, find, wait, viewport, screenshot, eval, close"),
+                {"action": ("string", "open, look, click, type, select, scroll, back, find, wait, viewport, screenshot, eval, handoff, close"),
                  "url": ("string", "Для open: адрес страницы или путь к .html из рабочей папки (например site/index.html) — посмотреть свою вёрстку"),
                  "ref": ("string", "Номер элемента из списка"),
                  "selector": ("string", "CSS-селектор, если нет номера"),
@@ -1192,6 +1224,18 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
                     {"path": ("string", "Папка с копией репозитория"), "title": ("string", "Короткое название изменения"),
                      "description": ("string", "Что и зачем поменял, как проверил, на что обратить внимание")}, ["path", "title", "description"])
             )
+        if can_exec or owner:
+            t.append(
+                _fn("terminal", "Общий терминал, который пользователь видит в панели «Терминал» и может печатать в него сам. "
+                    "action: run — выполнить команду и дождаться вывода (долгие процессы: dev-сервер, сборка, логи — продолжают работать); "
+                    "read — новый вывод, в том числе что делал пользователь; keys — нажать клавиши (ctrl-c, enter, q, y или текст) "
+                    "для интерактивных программ; open — открыть терминал; list — куда можно подключиться. "
+                    "target: local (рабочая папка), root (сервер студии) или имя сервера пользователя из Настроек → Серверы (SSH). "
+                    "Длинные строки (ключи, токены) не печатай в терминал целиком — клади их в файл.",
+                    {"action": ("string", "run, read, keys, open, list"), "target": ("string", "local, root или имя сервера"),
+                     "command": ("string", "Для run: команда bash"), "keys": ("string", "Для keys: ctrl-c, enter, q, y или текст"),
+                     "wait": ("integer", "Сколько секунд ждать вывода, по умолчанию 30 (до 600)")}, ["action"])
+            )
         if can_exec:
             t.append(
                 _fn("run_command", "Выполнить bash-команду в рабочей папке (Linux, есть python3, pip, git). "
@@ -1277,7 +1321,7 @@ def _fn(name, desc, props, required):
     }
 
 
-NEEDS_APPROVAL = {"write_file", "delete_file", "run_command", "github_push", "server_command", "user_rules"}
+NEEDS_APPROVAL = {"write_file", "delete_file", "run_command", "github_push", "server_command", "user_rules", "terminal"}
 ALWAYS_OK = {"write_file", "delete_file", "run_command"}  # что можно разрешить «всегда» внутри папки проекта
 
 
@@ -1289,6 +1333,22 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         return False  # посмотреть правила можно без подтверждения, менять — только с ним
     if name not in NEEDS_APPROVAL:
         return False
+    if name == "terminal":
+        a = args or {}
+        if (a.get("action") or "run").strip().lower() in ("read", "open", "list"):
+            return False
+        tgt = (a.get("target") or "local").strip()
+        if tgt in ("local", "", "папка", "workspace"):
+            return needs_approval("run_command", ctx, a)
+        if tgt in ("root", "server", "сервер студии"):
+            return needs_approval("server_command", ctx, a)
+        from . import term
+        uid = (ctx or {}).get("user_id")
+        try:
+            srv = term.server(uid, sid=int(tgt[4:])) if tgt.startswith("srv:") and uid else (term.server(uid, name=tgt) if uid else None)
+        except ValueError:
+            srv = None
+        return not (srv and srv["auto"])
     if name == "server_command" and server_access_auto():
         return False
     if name in ALWAYS_OK and ctx and ctx.get("chat_id"):
@@ -1360,6 +1420,13 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
     guard = project_guard(name, args, ws, ctx)
     if guard:
         raise RuntimeError(guard)
+    if name == "terminal":
+        from . import term
+        owner = bool(user.get("is_admin")) and user.get("id") == db.owner_id()
+        try:
+            return await term.ai_action(user, owner, ws, args)
+        except PermissionError as e:
+            raise RuntimeError(str(e))
     if name == "use_skill":
         from . import skills as _skills
         text = _skills.read(args.get("name", ""), args.get("file", ""))

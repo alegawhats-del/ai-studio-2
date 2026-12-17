@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
 
 # git — для GitHub-инструментов; util-linux (runuser) — песочница команд; pango — сборка PDF
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git curl ca-certificates util-linux procps \
+      git curl ca-certificates util-linux procps openssh-client \
       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash aistudio-sbx

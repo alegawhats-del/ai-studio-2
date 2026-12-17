@@ -428,6 +428,8 @@ def actions_digest(parts, limit: int = 40) -> str:
             out.append(f"выполнил `{(a.get('command') or '')[:160]}`" + (f" → код {code}" + (f": {tail[0][:140]}" if tail else "") if code else " → успешно" if st == "done" else "") + bad)
         elif n in ("github_clone", "github_pull", "github_push"):
             out.append({"github_clone": "склонировал ", "github_pull": "обновил из GitHub ", "github_push": "отправил на GitHub: "}[n] + str(a.get("repo") or a.get("message") or a.get("path") or "") + bad)
+        elif n == "terminal":
+            out.append(f"терминал {a.get('target', 'local')}: {a.get('action', 'run')} {a.get('command') or a.get('keys') or ''}".strip() + bad)
         elif n == "use_skill":
             out.append(f"открыл навык {a.get('name', '')}" + bad)
         elif n == "share_files":
@@ -754,6 +756,19 @@ def work_state(chat_id: int, ws_files: list) -> str:
         lines.append("Карта кода рабочей папки (файл → классы и функции, :номер строки). Ищи нужное через search_code, читай через read_file:\n" + cmap)
     elif ws_files:
         lines.append("В рабочей папке: " + ", ".join(f["path"] for f in ws_files[:40]) + (f" и ещё {len(ws_files) - 40}" if len(ws_files) > 40 else ""))
+    if chat:
+        try:
+            wsp = tools.chat_ws(chat)
+            edits = tools.human_edits_unseen(wsp)
+            if edits:
+                lines.append("Пользователь вручную изменил в редакторе: " + ", ".join(edits[-20:])
+                             + ". Перед правкой этих файлов перечитай их (read_file) и не затирай его изменения.")
+            from . import term
+            act = term.human_activity(chat["user_id"], wsp)
+            if act:
+                lines.append(f"Пользователь работал в общем терминале {act} — если это относится к задаче, посмотри: terminal action=read.")
+        except Exception:  # noqa: BLE001
+            pass
     if plan:
         lines.append("Текущий план:\n" + "\n".join(f"{i + 1}. {PLAN_MARK.get(x['status'], '[ ]')} {x['text']}" for i, x in enumerate(plan)))
     if notes.strip():
@@ -811,6 +826,15 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         )
     else:
         lines.append("Доступа в интернет в этом сообщении нет. Если нужны свежие данные, скажи пользователю включить «Интернет».")
+    if agent or can_exec:
+        try:
+            from . import term
+            owner = bool(user.get("is_admin")) and user.get("id") == db.owner_id()
+            td = term.describe(user, owner)
+            if td:
+                lines.append(td)
+        except Exception:  # noqa: BLE001
+            pass
     from . import skills as _skills
     sk = _skills.prompt_block()
     if sk:

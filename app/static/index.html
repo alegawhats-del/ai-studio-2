@@ -14,6 +14,10 @@
 <link rel="stylesheet" href="/static/vendor/hljs.css?v=__V__">
 <link rel="stylesheet" href="/static/style.css?v=__V__">
 <link rel="stylesheet" href="/static/workstation.css?v=__V__">
+<link rel="stylesheet" href="/static/vendor/xterm.css?v=__V__">
+<link rel="stylesheet" href="/static/vendor/cm/codemirror.css?v=__V__">
+<link rel="stylesheet" href="/static/vendor/cm/dialog.css?v=__V__">
+<link rel="stylesheet" href="/static/work.css?v=__V__">
 </head>
 <body data-mode="text">
 
@@ -79,6 +83,7 @@
       <div id="chatTitle" class="chat-title">Новый чат</div>
       <div id="presence" class="presence" hidden aria-label="Кто сейчас в студии"><div class="pr-track"></div></div>
       <button id="tasksBtn" class="btn btn-ghost btn-sm" title="Задачи: студия выполняет их по очереди сама, даже когда ты не в сети"><span data-icon="list"></span><span class="hide-xs">Задачи</span><b id="tasksCount" hidden></b></button>
+      <button id="workBtn" class="btn btn-ghost btn-sm" title="Рабочая панель: терминал, браузер, превью сайта и редактор файлов — общие с ИИ"><span data-icon="terminal"></span><span class="hide-xs">Панель</span></button>
       <button id="filesBtn" class="btn btn-ghost btn-sm" title="Файлы чата"><span data-icon="folder"></span><span class="hide-xs">Файлы</span><b id="filesCount" hidden></b></button>
     </header>
 
@@ -133,6 +138,25 @@
   </aside>
 </div>
 
+<aside id="work" class="work" aria-label="Рабочая панель" hidden>
+  <div id="workResize" class="work-resize" title="Потяни, чтобы изменить ширину"></div>
+  <header class="work-head">
+    <nav class="work-tabs">
+      <button type="button" data-wt="term"><span data-icon="terminal"></span>Терминал</button>
+      <button type="button" data-wt="browser"><span data-icon="globe"></span>Браузер</button>
+      <button type="button" data-wt="preview"><span data-icon="eye"></span>Превью</button>
+      <button type="button" data-wt="files"><span data-icon="file"></span>Файлы</button>
+    </nav>
+    <button id="workClose" class="icon-btn" aria-label="Закрыть панель" data-icon="x"></button>
+  </header>
+  <div id="workBody" class="work-body">
+    <section class="work-pane" data-wp="term"></section>
+    <section class="work-pane" data-wp="browser" hidden></section>
+    <section class="work-pane" data-wp="preview" hidden></section>
+    <section class="work-pane" data-wp="files" hidden></section>
+  </div>
+</aside>
+
 <!-- документ: предпросмотр, PDF, комментарии к фрагментам -->
 <aside id="doc" class="doc" aria-label="Документ" hidden>
   <header class="doc-head">
@@ -186,5 +210,27 @@
 <script src="/static/vendor/qrcode.js?v=__V__"></script>
 <script src="/static/face.js?v=__V__"></script>
 <script src="/static/app.js?v=__V__"></script>
+<script src="/static/vendor/xterm.js?v=__V__"></script>
+<script src="/static/vendor/xterm-fit.js?v=__V__"></script>
+<script src="/static/vendor/cm/codemirror.js?v=__V__"></script>
+<script src="/static/vendor/cm/simple.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-xml.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-javascript.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-css.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-htmlmixed.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-python.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-shell.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-markdown.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-yaml.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-dockerfile.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-sql.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-clike.js?v=__V__"></script>
+<script src="/static/vendor/cm/mode-nginx.js?v=__V__"></script>
+<script src="/static/vendor/cm/matchbrackets.js?v=__V__"></script>
+<script src="/static/vendor/cm/closebrackets.js?v=__V__"></script>
+<script src="/static/vendor/cm/searchcursor.js?v=__V__"></script>
+<script src="/static/vendor/cm/dialog.js?v=__V__"></script>
+<script src="/static/vendor/cm/search.js?v=__V__"></script>
+<script src="/static/work.js?v=__V__"></script>
 </body>
 </html>

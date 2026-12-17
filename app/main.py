@@ -10,12 +10,12 @@ import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, sched, selfupdate, skills, tasks, tools, totp
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, tasks, term, tools, totp
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -94,6 +94,7 @@ async def lifespan(app):
     bk = asyncio.create_task(backup.auto_loop())
     yield
     wd.cancel()
+    term.close_all()
     tk.cancel()
     rs.cancel()
     bk.cancel()
@@ -1150,6 +1151,338 @@ async def _start_task(t: dict):
     um = _save_user_message(chat, data, u, content)
     await _reply(chat, u, um)
     return cid, _last_reply_id(cid)
+
+
+# ---------------- рабочая панель: общий терминал и серверы ----------------
+
+def _ws_user(ws: WebSocket):
+    """Вход для WebSocket: та же сессия (cookie), что у страницы, и запрос только со своего сайта."""
+    u = db.session_user(ws.cookies.get(COOKIE, ""))
+    if not u:
+        return None
+    origin = ws.headers.get("origin", "")
+    host = ws.headers.get("host", "")
+    if origin and host and origin.split("://", 1)[-1].split("/")[0] != host:
+        return None
+    return u
+
+
+@app.get("/api/term/targets")
+async def term_targets(chat_id: int, u=Depends(current_user)):
+    chat = _own_chat(chat_id, u)
+    wsp = tools.chat_ws(chat)
+    open_ = {s.target: {"target": s.target, "title": s.title} for s in term.sessions_for(u["id"], wsp)}
+    return {"targets": term.targets(u, is_owner(u)), "open": list(open_.values())}
+
+
+class TermClose(BaseModel):
+    chat_id: int
+    target: str
+
+
+@app.post("/api/term/close")
+async def term_close(data: TermClose, u=Depends(current_user)):
+    chat = _own_chat(data.chat_id, u)
+    term.close(u["id"], tools.chat_ws(chat), data.target)
+    return {"ok": True}
+
+
+@app.websocket("/api/term/ws")
+async def term_ws(ws: WebSocket, chat_id: int, target: str = "local"):
+    u = _ws_user(ws)
+    if not u:
+        await ws.close(code=4401)
+        return
+    chat = db.get_chat(chat_id, u["id"])
+    if not chat:
+        await ws.close(code=4404)
+        return
+    await ws.accept()
+    try:
+        tgt = term.resolve_target(u, is_owner(u), target)
+        s = await term.open_session(u, tools.chat_ws(chat), tgt)
+    except Exception as e:  # noqa: BLE001
+        await ws.send_text(json.dumps({"t": "error", "text": str(e)}, ensure_ascii=False))
+        await ws.close(code=4403)
+        return
+    q: asyncio.Queue = asyncio.Queue(maxsize=2000)
+    s.subs.add(q)
+    await ws.send_text(json.dumps({"t": "hello", "target": tgt, "title": s.title}, ensure_ascii=False))
+    if s.buf:
+        await ws.send_bytes(bytes(s.buf[-200_000:]))
+
+    async def pump():
+        while True:
+            data = await q.get()
+            while not q.empty() and len(data) < 256_000:
+                data += q.get_nowait()
+            await ws.send_bytes(data)
+
+    sender = asyncio.create_task(pump())
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            raw = msg.get("text")
+            if raw is None:
+                continue
+            try:
+                m = json.loads(raw)
+            except ValueError:
+                continue
+            if m.get("t") == "in" and isinstance(m.get("d"), str):
+                if not s.alive():
+                    s = await term.open_session(u, tools.chat_ws(chat), tgt)
+                    s.subs.add(q)
+                s.write(m["d"].encode(), human=True)
+            elif m.get("t") == "resize":
+                s.resize(int(m.get("c") or 80), int(m.get("r") or 24))
+            elif m.get("t") == "restart":
+                term.close(u["id"], tools.chat_ws(chat), tgt)
+                s = await term.open_session(u, tools.chat_ws(chat), tgt)
+                s.subs.add(q)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        sender.cancel()
+        s.subs.discard(q)
+
+
+# ---------- превью сайта ----------
+
+class PreviewIn(BaseModel):
+    source: str = "files"   # files — файл из рабочей папки, port — порт на сервере студии, remote — порт на удалённом сервере
+    path: str = "index.html"
+    port: int = 0
+    server_id: int = 0
+
+
+@app.post("/api/chats/{chat_id}/preview")
+async def preview_open(chat_id: int, data: PreviewIn, u=Depends(current_user)):
+    chat = _own_chat(chat_id, u)
+    wsp = tools.chat_ws(chat)
+    if data.source == "files":
+        rel = (data.path or "index.html").strip().lstrip("/")
+        try:
+            p = tools.safe_path(wsp, rel)
+        except RuntimeError as e:
+            raise HTTPException(400, str(e))
+        if os.path.isdir(p):
+            p = os.path.join(p, "index.html")
+        if not os.path.isfile(p):
+            raise HTTPException(404, f"Нет файла {rel} в рабочей папке")
+        root = os.path.dirname(p)
+        tok = preview.make(u["id"], "files", root=root, label=rel)
+        return {"url": f"/pv/{tok}/{os.path.basename(p)}", "label": rel, "root": os.path.relpath(root, os.path.realpath(wsp))}
+    if data.source == "port":
+        if not (u["is_admin"] or u.get("can_exec")):
+            raise HTTPException(403, "Нет права запускать команды")
+        try:
+            preview.check_port(int(data.port), is_owner(u))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        tok = preview.make(u["id"], "port", port=int(data.port), label=f"порт {data.port}")
+        return {"url": f"/pv/{tok}/", "label": f"порт {data.port}"}
+    if data.source == "remote":
+        _exec_user(u)
+        srv = term.server(u["id"], data.server_id)
+        if not srv:
+            raise HTTPException(404, "Нет такого сервера")
+        if not 1 <= int(data.port) <= 65535:
+            raise HTTPException(400, "Порт: 1–65535")
+        try:
+            lp = await term.tunnel(u["id"], srv["id"], int(data.port))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        tok = preview.make(u["id"], "port", port=lp, label=f"{srv['name']}:{data.port}")
+        return {"url": f"/pv/{tok}/", "label": f"{srv['name']}:{data.port}"}
+    raise HTTPException(400, "Неизвестный источник превью")
+
+
+@app.api_route("/pv/{tok}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def preview_serve(tok: str, path: str, request: Request):
+    return await preview.serve(request, tok, path)
+
+
+@app.get("/pv/{tok}")
+async def preview_root(tok: str):
+    return Response(status_code=307, headers={"Location": f"/pv/{tok}/"})
+
+
+# ---------- браузер агента вживую ----------
+
+@app.websocket("/api/browser/ws")
+async def browser_ws(ws: WebSocket, chat_id: int):
+    from . import browser
+    u = _ws_user(ws)
+    if not u:
+        await ws.close(code=4401)
+        return
+    chat = db.get_chat(chat_id, u["id"])
+    if not chat:
+        await ws.close(code=4404)
+        return
+    if not browser.available():
+        await ws.accept()
+        await ws.send_text(json.dumps({"t": "error", "text": "Браузер не установлен: ./install.sh browser"}, ensure_ascii=False))
+        await ws.close()
+        return
+    await ws.accept()
+    wsp = tools.chat_ws(chat)
+    allow_local = tools.server_access_on() and is_owner(u)
+    counted = None
+
+    async def frames():
+        nonlocal counted
+        last_hash, last_state = None, None
+        while True:
+            s = browser.get(chat_id)
+            if s and counted is not s:
+                if counted is not None:
+                    counted["viewers"] = max(0, counted.get("viewers", 1) - 1)
+                s["viewers"] = s.get("viewers", 0) + 1
+                counted = s
+            st = browser.live_state(chat_id)
+            if st != last_state:
+                await ws.send_text(json.dumps(st, ensure_ascii=False))
+                last_state = st
+            if s:
+                img = await browser.frame(chat_id)
+                if img:
+                    h = hash(img)
+                    if h != last_hash:
+                        await ws.send_bytes(img)
+                        last_hash = h
+            await asyncio.sleep(0.35 if s and s.get("human") else 0.7)
+
+    sender = asyncio.create_task(frames())
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            raw = msg.get("text")
+            if not raw:
+                continue
+            try:
+                m = json.loads(raw)
+            except ValueError:
+                continue
+            try:
+                if m.get("t") == "take":
+                    await browser.ensure(chat_id)
+                    browser.take(chat_id, True)
+                elif m.get("t") == "release":
+                    browser.take(chat_id, False)
+                elif m.get("t") == "start":
+                    await browser.ensure(chat_id)
+                else:
+                    await browser.human_input(chat_id, m, wsp, allow_local)
+            except Exception as e:  # noqa: BLE001
+                await ws.send_text(json.dumps({"t": "error", "text": str(e)[:300]}, ensure_ascii=False))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        sender.cancel()
+        if counted is not None:
+            counted["viewers"] = max(0, counted.get("viewers", 1) - 1)
+            # закрыл панель, не отдав управление — отдаём сами, чтобы ИИ не ждал впустую
+            if counted["viewers"] == 0 and counted.get("human"):
+                browser.take(chat_id, False)
+
+
+# ---------- файлы рабочей папки: чтение и правка из редактора ----------
+
+@app.get("/api/chats/{chat_id}/files/text")
+async def ws_text(chat_id: int, path: str, u=Depends(current_user)):
+    p = _ws_path(chat_id, u, path)
+    size = os.path.getsize(p)
+    if size > 3_000_000:
+        return {"path": path, "size": size, "binary": True, "too_big": True, "mtime": os.path.getmtime(p)}
+    data = open(p, "rb").read()
+    if b"\x00" in data[:8000]:
+        return {"path": path, "size": size, "binary": True, "mtime": os.path.getmtime(p)}
+    return {"path": path, "size": size, "binary": False, "text": data.decode("utf-8", errors="replace"), "mtime": os.path.getmtime(p)}
+
+
+class FileWriteIn(BaseModel):
+    path: str
+    content: str
+
+
+@app.put("/api/chats/{chat_id}/files/raw")
+async def ws_write(chat_id: int, data: FileWriteIn, u=Depends(current_user)):
+    chat = _own_chat(chat_id, u)
+    wsp = tools.chat_ws(chat)
+    try:
+        rel = tools.write_file(wsp, data.path, data.content)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    tools.mark_human_edit(wsp, rel)
+    p = tools.safe_path(wsp, rel)
+    return {"ok": True, "path": rel, "mtime": os.path.getmtime(p), "size": os.path.getsize(p)}
+
+
+class ServerIn(BaseModel):
+    name: str
+    host: str
+    port: int = 22
+    username: str = "root"
+    auto: bool = False
+    note: str = ""
+    key_mode: str = ""      # generate — создать новый ключ, paste — вставить свой, пусто — оставить как есть
+    private_key: str = ""
+
+
+def _exec_user(u):
+    if not (u["is_admin"] or u.get("can_exec")):
+        raise HTTPException(403, "Серверы доступны тем, кому разрешено запускать команды")
+    return u
+
+
+@app.get("/api/servers")
+async def servers_list(u=Depends(current_user)):
+    _exec_user(u)
+    return {"servers": term.servers(u["id"])}
+
+
+@app.post("/api/servers")
+async def servers_add(data: ServerIn, u=Depends(current_user)):
+    _exec_user(u)
+    try:
+        s = term.save_server(u["id"], data.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"server": s, "servers": term.servers(u["id"])}
+
+
+@app.put("/api/servers/{sid}")
+async def servers_edit(sid: int, data: ServerIn, u=Depends(current_user)):
+    _exec_user(u)
+    if not term.server(u["id"], sid):
+        raise HTTPException(404, "Нет такого сервера")
+    try:
+        s = term.save_server(u["id"], data.model_dump(), sid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"server": s, "servers": term.servers(u["id"])}
+
+
+@app.delete("/api/servers/{sid}")
+async def servers_delete(sid: int, u=Depends(current_user)):
+    _exec_user(u)
+    term.delete_server(u["id"], sid)
+    return {"servers": term.servers(u["id"])}
+
+
+@app.post("/api/servers/{sid}/test")
+async def servers_test(sid: int, u=Depends(current_user)):
+    _exec_user(u)
+    try:
+        return {"ok": True, "text": await term.test_server(u["id"], sid)}
+    except ValueError as e:
+        return {"ok": False, "text": str(e)}
 
 
 # ---------------- навыки ----------------

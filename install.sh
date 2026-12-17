@@ -89,6 +89,7 @@ step_tools() {
   log "Инструменты проверки кода: ruff, pytest, PyYAML, Node.js"
   apt-get install -y --no-install-recommends nodejs npm >/dev/null 2>&1 || warn "Node.js не установился: проверки JS будут пропускаться"
   apt-get install -y --no-install-recommends ripgrep >/dev/null 2>&1 || warn "ripgrep не установился: точный поиск по коду будет медленнее"
+  apt-get install -y --no-install-recommends openssh-client >/dev/null 2>&1 || warn "openssh-client не установился: подключение к серверам по SSH из панели не заработает"
   # ставим в системный Python: команды агента идут в песочнице от отдельного пользователя и видят только его
   python3 -m pip install -q --break-system-packages ruff pytest pyyaml 2>/dev/null \
     || python3 -m pip install -q ruff pytest pyyaml \
