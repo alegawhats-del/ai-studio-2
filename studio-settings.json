@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "saved_at": "2026-12-16 15:25 UTC",
+  "saved_at": "2026-12-17 08:24 UTC",
   "settings": {
     "search_provider": "auto",
     "searxng_url": "",
@@ -9,7 +9,8 @@
     "reasoning_mode": "twopass",
     "auto_check": "1",
     "browser": "1",
-    "auto_memory": "1"
+    "auto_memory": "1",
+    "resume_after_restart": "1"
   },
   "users": [
     {
