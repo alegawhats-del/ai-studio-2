@@ -501,7 +501,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 # пока модель не выдала первый токен, показываем, что она делает: длинный чат читается заметно долго
                 yield {"type": "status", "text": "Читает контекст" if not trace else "Изучает результат и решает, что дальше"}
                 try:
-                    stream = llm.stream_chat(base + trace, tool_defs or None, think, loop_role)
+                    stream = llm.stream_chat(base + trace, tool_defs or None, think, loop_role,
+                                             extra=llm.ANTI_LOOP if toolcall_retries else None)
                     first = await stream.__anext__()
                 except StopAsyncIteration:
                     first = None
@@ -510,9 +511,11 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     log.warning("LLM error chat=%s msg=%s: %s", chat_id, amid, e)
                     # модель оборвала вызов инструмента (зациклилась на длинной строке): просим переписать короче, до 2 раз
                     if llm.is_toolcall_error(e):
-                        if toolcall_retries < 2:
+                        if toolcall_retries < 3:
                             toolcall_retries += 1
-                            trace.append({"role": "user", "content": llm.TOOLCALL_RETRY})
+                            # подсказка с хвостом оборванной строки — чтобы модель поняла, на чём споткнулась
+                            tail = re.sub(r"\s+", " ", str(e))[-220:]
+                            trace.append({"role": "user", "content": llm.TOOLCALL_RETRY + f"\n(Сервер ответил: …{tail})"})
                             yield {"type": "status", "text": "Вызов оборвался — прошу переписать короче"}
                             _step -= 1
                             continue
@@ -549,6 +552,9 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                             _step -= 1
                             continue
                     raise RuntimeError(f"Запрос не помещается в контекст модели ({ctx} токенов). Сократи сообщение или вложение, либо начни новый чат. Ответ сервера: {str(e)[:300]}") from e
+
+                if first is not None and toolcall_retries:
+                    toolcall_retries = 0  # шаг прошёл — счётчик обрывов заново, следующий шаг снова с обычными настройками
 
                 async def chained():
                     if first is not None:

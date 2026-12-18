@@ -655,6 +655,12 @@ def is_toolcall_error(e) -> bool:
     return bool(TOOLCALL_ERR.search(str(e)))
 
 
+# только для повтора после оборванного вызова: штраф за повторы, чтобы модель не крутила одну строку,
+# и потолок длины ответа, чтобы зацикливание обрывалось быстро, а не через весь контекст.
+# Обычные шаги идут с настройками сервера как есть
+ANTI_LOOP = {"presence_penalty": 1.2, "frequency_penalty": 0.3, "repeat_penalty": 1.1, "repeat_last_n": 256, "max_tokens": 12000}
+
+
 TOOLCALL_RETRY = ("[Твой прошлый вызов инструмента оборвался: ты начал печатать очень длинную строку и не закрыл её, "
                   "похоже на зацикливание. Повтори шаг иначе: длинные строки (ключи, токены, куки, base64, URL с длинным "
                   "ключом) НЕ вставляй в код и не передавай целиком — читай их из файла рядом или из переменной окружения, "
@@ -1015,7 +1021,8 @@ ARCHITECT_REVIEW = (
 )
 
 
-async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str = "architect", wrap: bool | None = None):
+async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str = "architect", wrap: bool | None = None,
+                      extra: dict | None = None):
     """Генератор событий: ('reasoning', str) | ('delta', str) | ('tool_calls', list) | ('usage', dict) | ('finish', reason).
     wrap=None — решить по режиму мышления; True/False — принудительно просить/не просить рассуждать в <think>."""
     rl = role(role_name)
@@ -1042,6 +1049,8 @@ async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str 
     if tool_defs:
         payload["tools"] = tool_defs
         payload["tool_choice"] = "auto"
+    if extra:
+        payload.update({k: v for k, v in extra.items() if rl.engine == "llama" or k not in ("repeat_penalty", "repeat_last_n")})
     timeout = httpx.Timeout(connect=10, read=900, write=60, pool=10)
     calls: dict[int, dict] = {}
     finish = None
