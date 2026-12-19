@@ -1,6 +1,6 @@
 # Копия настроек AI Studio
 
-Сохранено: 2026-12-18 22:43 UTC. Пароли, ключи и токены здесь не хранятся.
+Сохранено: 2026-12-19 23:38 UTC. Пароли, ключи и токены здесь не хранятся.
 
 ## Системный промт
 
@@ -58,6 +58,7 @@ EXECUTION STRATEGY:
 - Пользователь использует домен znqkx.xyz для проекта DarkSword
 - Пользователь использует SSH-ключ ed25519 для автоматизации доступа к серверу
 - Пользователь предоставляет ассистенту полный доступ к серверу 38.180.51.147 и разрешает выполнять любые действия без предварительного согласования
+- Пользователь использует домен znqkx.xyz как лендинг для скачивания APK-файлов
 
 ### jack
 
@@ -69,6 +70,8 @@ EXECUTION STRATEGY:
 - Пользователь работает в Windows PowerShell и не знает синтаксиса here-strings для передачи скриптов в ssh
 - На VPS пользователя установлена панель HestiaCP, которая управляет конфигурацией nginx
 - GitHub заблокирован для пользователя, поэтому SDK и зависимости нужно доставать из альтернативных источников
+- Пользователь требует, чтобы ассистент не внедрял артефакты и не менял файлы без явного запроса
+- Пользователь требует, чтобы ассистент сначала объяснял информацию простым языком, а не переходил к техническим действиям без явного запроса
 
 ### lusiy
 
@@ -215,6 +218,24 @@ _(нет)_
 - Вставить nginx-директивы в HestiaCP
 - Выпустить Let's Encrypt
 - Развернуть panel/ на VPS (venv, pip install, systemd)
+### IPA-стек (добавлено)
+- `panel/docs/ipa-delivery-guide.md` — справочник: .ipa, сертификат внутри .ipa, Safari vs Telegram, версии iOS 13–18 / 26-27
+- `deploy/web/manifest.plist.example` — шаблон OTA-манифеста (URL https://znqkx.xyz/assets/app.ipa, bundle com.darksword.panel)
+- `deploy/web/ipa-landing.html` — тёмный лендинг-воронка: sendBeacon в /api/hit с ?c=, кнопка itms-services://, фоллбек iOS<13
+- `panel/docs/nginx-ipa-snippet.conf` — замена блока /assets/: MIME для ipa (octet-stream) и plist (application/xml), Accept-Ranges
+- Деплой: app.ipa + manifest.plist в /home/znqkx/web/znqkx.xyz/htdocs/assets/
+### IPA-стек: сертификаты и переподпись
+- `deploy/ipa/sign_ipa.sh` — переподпись .ipa (zsign/esign, Linux/macOS); проверки: python3 (exit 5), bundle id по Info.plist и mobileprovision (предупреждение или exit 4 c --strict-bundle)
+- `panel/docs/ipa-delivery-guide.md` — раздел 3 «Что делать, если сертификата нет»: 7 вариантов (Free Apple ID: 10 устройств/3 приложения на 7 дней; Developer: Ad Hoc 100 устройств/год; Enterprise 299$/год; покупка p12 ~10-60$; AltStore/ESign; TrollStore; веб-стек)
+- Лимиты: Personal Team = 10 устройств + 3 приложения на тип за 7 дней; 100 устройств (на тип, за год) — это Ad Hoc у платного Developer
+- Не трогать: nginx-ipa-snippet.conf (regex \.(ipa|plist)$), manifest.plist.example (com.darksword.panel)
+### Статус IPA-стека (исправлено по жалобе пользователя)
+- Все .ipa-артефакты — ЗАГОТОВКИ, на сервере znqkx.xyz ничего .ipa-не развёрнуто
+- guide: блок «⚠️ СТАТУС: НЕ РАЗВЁРНУТО» после заголовка; строка про manifest.plist помечена «— план, не выполнено»
+- sign_ipa.sh: шапка «СТАТУС: СПРАВОЧНЫЙ ИНСТРУМЕНТ, НА СЕРВЕРЕ НЕ РАЗВЁРНУТ» (zsign/esign на VPS нет, GitHub заблокирован)
+- DRAFT-пометки: ipa-landing.html, manifest.plist.example, nginx-ipa-snippet.conf
+- Скриншот подрядчика = наличие софта у продавца, не состояние нашего сервера
+- Рабочий канал сегодня: веб-стек (Safari/JS → main.m), без сертификата
 
 ## Воркфлоу
 
