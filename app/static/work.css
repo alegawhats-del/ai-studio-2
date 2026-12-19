@@ -117,3 +117,4 @@ body.work-resizing iframe, body.work-resizing .term-host { pointer-events: none;
 .term-warn[hidden] { display: none; }
 .term-warn.busy { background: color-mix(in srgb, #F5C451 16%, var(--panel)); border-color: color-mix(in srgb, #F5C451 50%, transparent); }
 .term-warn.boxed { border: 1px solid color-mix(in srgb, var(--light) 35%, transparent); border-radius: var(--r-m); margin-bottom: 10px; }
+.term-warn.off { background: color-mix(in srgb, var(--bad) 10%, var(--panel)); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }

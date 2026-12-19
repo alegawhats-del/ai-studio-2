@@ -74,15 +74,35 @@
   /* ---------------- ТЕРМИНАЛ ---------------- */
   const Term = (function () {
     const sess = {}; // target -> {term, fit, ws, box}
-    let cur = null, targets = [], bar, tabs, host, sel, warn, statePoll = 0;
+    let cur = null, targets = [], bar, tabs, host, sel, warn, statePoll = 0, aiBtn;
+    async function toggleAi() {
+      const t = targets.find((x) => x.id === cur);
+      if (!t || t.kind !== "server") return;
+      const off = !(t.state && t.state.ai_off);
+      if (off && !(await dialog({ text: `Отключить ИИ от сервера «${t.title}»? То, что он сейчас выполняет, прервётся (Ctrl+C), подключение закроется, и ИИ не сможет зайти туда снова, пока ты не нажмёшь «Вернуть ИИ».`, ok: "Отключить", danger: true }))) return;
+      try {
+        await api(`/api/servers/${t.id.slice(4)}/ai`, { json: { on: !off } });
+        toast(off ? "ИИ отключён от сервера" : "ИИ снова может работать на сервере");
+        if (off && sess[cur]) drop(cur);
+        await loadTargets(); fillSelect(); drawTabs(); drawWarn();
+      } catch (e) { toast(e.message, true); }
+    }
     // предупреждение про единственное подключение к серверу
     function drawWarn() {
       if (!warn) return;
       const t = targets.find((x) => x.id === cur);
+      if (aiBtn) aiBtn.hidden = !t || t.kind !== "server";
       if (!t || t.kind !== "server") { warn.hidden = true; return; }
       const st = t.state || {};
+      aiBtn.textContent = st.ai_off ? "Вернуть ИИ" : "Отключить ИИ";
+      aiBtn.className = st.ai_off ? "btn btn-sm btn-accent" : "btn btn-sm btn-danger";
       warn.hidden = false;
       warn.classList.toggle("busy", !!st.ai);
+      warn.classList.toggle("off", !!st.ai_off);
+      if (st.ai_off) {
+        warn.innerHTML = `<b>ИИ отключён от сервера «${esc(t.title)}».</b> Он не может туда зайти, пока ты не нажмёшь «Вернуть ИИ». Подключение студии свободно — можно заходить своей программой. Работать здесь в терминале самому тоже можно.`;
+        return;
+      }
       warn.innerHTML = (st.ai
         ? `<b>Сейчас на сервере «${esc(t.title)}» работает ИИ.</b> Не подключайся к этому серверу из другой программы (PuTTY, Termius, MobaXterm, консоль хостера) — у сервера может быть только одно подключение, и ты собьёшь ИИ. Смотреть и помогать можно прямо здесь: это то же подключение.`
         : `<b>К серверу — одно подключение на всех.</b> Этот терминал, ты и ИИ работают в одном подключении. Пока ИИ работает на сервере, не заходи на него из другой программы (PuTTY, Termius, MobaXterm). Хочешь подключиться сам снаружи — сначала закрой здесь сессию кнопкой ✕, и не давай ИИ заданий на этот сервер, пока не отключишься.`);
@@ -108,7 +128,9 @@
       sel = el("select", "field work-sel");
       sel.onchange = () => { if (sel.value === "__servers") { sel.value = cur || "local"; Servers.open(); } else open(sel.value); };
       tabs = el("div", "term-tabs");
-      bar = tool(sel, tabs,
+      aiBtn = btn("Отключить ИИ", toggleAi, "btn btn-sm btn-danger", "Прервать то, что ИИ делает на этом сервере, закрыть подключение и не пускать ИИ обратно, пока не вернёшь");
+      aiBtn.hidden = true;
+      bar = tool(sel, tabs, aiBtn,
         btn(icon("refresh"), () => cur && restart(cur), "icon-btn", "Новая сессия: закрыть эту и открыть заново"),
         btn(icon("x"), () => cur && closeSess(cur), "icon-btn", "Закрыть сессию"));
       host = el("div", "term-host");
@@ -262,12 +284,16 @@
       for (const s of d.servers) {
         if (s.foreign && !headed) { headed = true; list.append(el("h4", "form-h", "Серверы сотрудников")); }
         const card = el("div", "srv-card");
-        card.innerHTML = `<div class="task-top"><span class="task-title">${esc(s.name)}${s.foreign ? ` <span class="task-meta">· ${esc(s.user)}</span>` : ""}</span><span class="task-meta">${esc(s.username)}@${esc(s.host)}:${s.port}${s.auto ? " · без подтверждений" : ""}</span></div>${s.note ? `<div class="skill-desc">${esc(s.note)}</div>` : ""}`;
+        card.innerHTML = `<div class="task-top"><span class="task-title">${esc(s.name)}${s.foreign ? ` <span class="task-meta">· ${esc(s.user)}</span>` : ""}</span><span class="task-meta">${esc(s.username)}@${esc(s.host)}:${s.port}${s.auto ? " · без подтверждений" : ""}${s.ai_off ? " · ИИ отключён" : ""}</span></div>${s.note ? `<div class="skill-desc">${esc(s.note)}</div>` : ""}`;
         const out = el("pre", "srv-out"); out.hidden = true;
         const acts = el("div", "task-acts");
         acts.append(
           btn("Проверить", async (e) => { e.target.disabled = true; out.hidden = false; out.textContent = "Подключаюсь…"; try { const r = await api(`/api/servers/${s.id}/test`, { method: "POST" }); out.textContent = (r.ok ? "✓ Работает\n" : "✗ Не подключается\n") + r.text; out.classList.toggle("bad", !r.ok); } catch (er) { out.textContent = er.message; } e.target.disabled = false; }),
           btn("Открыть терминал", () => { closeSheet(); Work.open("term"); setTimeout(() => Term.open(`srv:${s.id}`), 300); }),
+          btn(s.ai_off ? "Вернуть ИИ" : "Отключить ИИ", async () => {
+            if (!s.ai_off && !(await dialog({ text: `Отключить ИИ от сервера «${s.name}»? Его текущая команда прервётся, подключение закроется, и ИИ не зайдёт туда, пока не вернёшь.`, ok: "Отключить", danger: true }))) return;
+            try { await api(`/api/servers/${s.id}/ai`, { json: { on: !!s.ai_off } }); toast(s.ai_off ? "ИИ снова может работать на сервере" : "ИИ отключён от сервера"); render(b); Term.refreshTargets(); } catch (e) { toast(e.message, true); }
+          }, s.ai_off ? "btn btn-sm btn-accent" : "btn btn-sm"),
           btn("Публичный ключ", () => showPub(b, s)),
           btn("Изменить", () => card.replaceWith(form(s))),
           btn("Удалить", async () => { if (!(await dialog({ text: `Удалить сервер «${s.name}» из студии? На самом сервере ничего не изменится.`, ok: "Удалить", danger: true }))) return; await api(`/api/servers/${s.id}`, { method: "DELETE" }); render(b); Term.refreshTargets(); }, "btn btn-sm btn-danger"));

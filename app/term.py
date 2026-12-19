@@ -83,7 +83,7 @@ USER_OK = re.compile(r"^[a-z_][a-z0-9_.\-]{0,31}$", re.I)
 
 def _pub(r) -> dict:
     return {"id": r["id"], "name": r["name"], "host": r["host"], "port": r["port"], "username": r["username"],
-            "auto": bool(r["auto"]), "note": r["note"], "pub": r["pub"], "has_key": bool(r["key_enc"])}
+            "auto": bool(r["auto"]), "note": r["note"], "pub": r["pub"], "has_key": bool(r["key_enc"]), "ai_off": ai_blocked(r["id"])}
 
 
 def _is_owner(user_id) -> bool:
@@ -529,13 +529,40 @@ def _can_see(s, user_id: int) -> bool:
     return s.user_id == user_id
 
 
+def ai_blocked(sid) -> bool:
+    return db.get_setting(f"srv_ai_off:{int(sid)}", "") == "1"
+
+
+def set_ai_blocked(sid: int, off: bool) -> None:
+    """Отключить ИИ от сервера: прервать его команду, закрыть подключение и не пускать обратно, пока не вернут."""
+    db.set_setting(f"srv_ai_off:{int(sid)}", "1" if off else "")
+    if not off:
+        return
+    s = _sessions.pop(session_key(0, "", f"srv:{int(sid)}"), None)
+    if s:
+        try:
+            if s.alive():
+                s.write(b"\x03")  # ctrl-c: прервать то, что сейчас выполняется
+                time.sleep(0.3)
+        except Exception:  # noqa: BLE001
+            pass
+        s.close()
+    for k in [k for k in _tunnels if k[1] == int(sid)]:
+        t = _tunnels.pop(k)
+        try:
+            t["proc"].kill()
+        except ProcessLookupError:
+            pass
+
+
 def server_state(sid: int) -> dict:
     """Кто сейчас на сервере: открыта ли сессия студии, работает ли в ней ИИ, печатал ли человек."""
     s = _sessions.get(session_key(0, "", f"srv:{sid}"))
+    off = ai_blocked(sid)
     if not s or not s.alive():
-        return {"open": False, "ai": False, "human": False}
+        return {"open": False, "ai": False, "human": False, "ai_off": off}
     now = time.time()
-    return {"open": True, "ai": s.ai_busy.locked() or now - s.ai_at < 90, "human": now - s.human_at < 90}
+    return {"open": True, "ai": not off and (s.ai_busy.locked() or now - s.ai_at < 90), "human": now - s.human_at < 90, "ai_off": off}
 
 
 async def open_session(user: dict, ws: str, target: str) -> Session:
@@ -652,6 +679,12 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         open_ = [s.target for s in sessions_for(user["id"], ws)]
         return ("Куда можно открыть терминал:\n" + "\n".join(lines) + ("\nОткрыты сейчас: " + ", ".join(open_) if open_ else "")), {"action": action}
     target = resolve_target(user, owner, args.get("target") or "")
+    if target.startswith("srv:") and ai_blocked(target[4:]):
+        srv = server(user["id"], sid=int(target[4:]))
+        raise PermissionError(
+            f"Пользователь отключил ИИ от сервера «{srv['name'] if srv else target}». Не подключайся к нему и не пытайся снова, "
+            "пока пользователь сам не вернёт доступ кнопкой «Вернуть ИИ». Остановись и коротко напиши, что успел сделать на сервере "
+            "и что осталось.")
     s = await open_session(user, ws, target)
     meta = {"action": action, "target": target, "title": s.title}
     if s.fresh:

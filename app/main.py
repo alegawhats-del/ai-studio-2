@@ -1488,6 +1488,20 @@ async def servers_delete(sid: int, u=Depends(current_user)):
     return {"servers": term.servers(u["id"])}
 
 
+class ServerAiIn(BaseModel):
+    on: bool
+
+
+@app.post("/api/servers/{sid}/ai")
+async def servers_ai(sid: int, data: ServerAiIn, u=Depends(current_user)):
+    """Отключить ИИ от сервера (прервать, закрыть подключение, не пускать обратно) или вернуть ему доступ."""
+    _exec_user(u)
+    if not term.server(u["id"], sid=sid):
+        raise HTTPException(404, "Нет такого сервера")
+    await asyncio.to_thread(term.set_ai_blocked, sid, not data.on)
+    return {"ok": True, "ai_off": not data.on}
+
+
 class KeyInstallIn(BaseModel):
     password: str
 
