@@ -1488,6 +1488,24 @@ async def servers_delete(sid: int, u=Depends(current_user)):
     return {"servers": term.servers(u["id"])}
 
 
+class KeyInstallIn(BaseModel):
+    password: str
+
+
+@app.post("/api/servers/{sid}/install-key")
+async def servers_install_key(sid: int, data: KeyInstallIn, u=Depends(current_user)):
+    _exec_user(u)
+    try:
+        text = await term.install_key(u["id"], sid, data.password)
+    except ValueError as e:
+        return {"ok": False, "text": str(e)}
+    try:
+        text += "\n\n" + await term.test_server(u["id"], sid)
+    except ValueError as e:
+        return {"ok": False, "text": text + "\n\nКлюч добавлен, но вход по ключу не прошёл:\n" + str(e)}
+    return {"ok": True, "text": text}
+
+
 @app.post("/api/servers/{sid}/test")
 async def servers_test(sid: int, u=Depends(current_user)):
     _exec_user(u)

@@ -247,10 +247,24 @@
     function showPub(b, s) {
       const box = el("div", "srv-pub");
       const cmd = `mkdir -p ~/.ssh && echo '${s.pub}' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys`;
-      box.innerHTML = `<b>Добавь ключ на сервер «${esc(s.name)}»</b><p class="muted">Зайди на сервер как ${esc(s.username)} и выполни эту команду (один раз), потом нажми «Проверить»:</p>`;
+      box.innerHTML = `<b>Добавь ключ студии на сервер «${esc(s.name)}»</b><p class="muted">Проще всего — пароль от ${esc(s.username)}@${esc(s.host)}: студия один раз зайдёт по нему, добавит свой ключ и дальше будет входить по ключу. Пароль нигде не сохраняется.</p>`;
+      const pass = el("input", "field"); pass.type = "password"; pass.placeholder = `Пароль ${s.username}`; pass.autocomplete = "off";
+      const out = el("pre", "srv-out"); out.hidden = true;
+      const go = btn("Добавить ключ по паролю", async () => {
+        if (!pass.value) return toast("Введи пароль", true);
+        go.disabled = true; out.hidden = false; out.classList.remove("bad"); out.textContent = "Подключаюсь…";
+        try {
+          const r = await api(`/api/servers/${s.id}/install-key`, { json: { password: pass.value } });
+          out.textContent = (r.ok ? "✓ Готово\n" : "✗ Не получилось\n") + r.text; out.classList.toggle("bad", !r.ok);
+          if (r.ok) { pass.value = ""; Term.refreshTargets(); }
+        } catch (e) { out.textContent = e.message; out.classList.add("bad"); }
+        go.disabled = false;
+      }, "btn btn-sm btn-accent");
+      pass.onkeydown = (e) => { if (e.key === "Enter") go.click(); };
+      const row = el("div", "work-tool"); row.style.padding = "0"; row.style.border = "0"; row.append(pass, go);
       const pre = el("pre", "srv-out", cmd);
       const copy = btn(icon("copy") + "Скопировать", () => { navigator.clipboard.writeText(cmd).then(() => toast("Скопировано")); }, "btn btn-sm");
-      box.append(pre, copy);
+      box.append(row, out, el("p", "muted", "Или без пароля: зайди на сервер сам и выполни эту команду один раз, потом нажми «Проверить»:"), pre, copy);
       b.prepend(box);
       box.scrollIntoView({ behavior: "smooth" });
     }

@@ -17,12 +17,14 @@ import os
 import pty
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
 import struct
 import subprocess
 import termios
+import tempfile
 import time
 
 from . import db, tools
@@ -180,6 +182,56 @@ def _ssh_base(srv, keyfile: str) -> list:
     return ["ssh", "-i", keyfile, "-p", str(srv["port"]), "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={os.path.join(SSH_DIR, 'known_hosts')}",
             "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15"]
+
+
+async def install_key(user_id: int, sid: int, password: str) -> str:
+    """Один раз заходит на сервер по паролю и добавляет публичный ключ студии в authorized_keys.
+    Пароль никуда не сохраняется: живёт только в памяти этого вызова и в окружении одного процесса ssh."""
+    srv = server(user_id, sid)
+    if not srv:
+        raise ValueError("Нет такого сервера")
+    if not password:
+        raise ValueError("Пароль пустой")
+    if not shutil.which("ssh"):
+        raise ValueError("На сервере студии нет ssh: apt-get install -y openssh-client")
+    pub = (srv.get("pub") or "").strip()
+    if not pub.startswith("ssh-"):
+        raise ValueError("У сервера нет ключа студии — сохрани сервер с «Ключ: создать новый»")
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    fd, askpass = tempfile.mkstemp(prefix="askpass-", dir=SSH_DIR)
+    with os.fdopen(fd, "w") as f:
+        f.write('#!/bin/sh\nprintf \'%s\\n\' "$AISTUDIO_SSH_PASS"\n')
+    os.chmod(askpass, 0o700)
+    # ключ добавляется, только если его там ещё нет; права на ~/.ssh — как требует sshd
+    remote = ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
+              f"(grep -qxF {shlex.quote(pub)} ~/.ssh/authorized_keys || echo {shlex.quote(pub)} >> ~/.ssh/authorized_keys) && "
+              "chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys && echo key-installed && hostname")
+    env = dict(os.environ, SSH_ASKPASS=askpass, SSH_ASKPASS_REQUIRE="force", DISPLAY=os.environ.get("DISPLAY", ":0"),
+               AISTUDIO_SSH_PASS=password)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ssh", "-p", str(srv["port"]), "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={os.path.join(SSH_DIR, 'known_hosts')}", "-o", "ConnectTimeout=15",
+            "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "NumberOfPasswordPrompts=1", f"{srv['username']}@{srv['host']}", remote,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=env, start_new_session=True)
+        out, _ = await asyncio.wait_for(proc.communicate(), 40)
+        text = out.decode(errors="replace").strip()
+        if proc.returncode != 0 or "key-installed" not in text:
+            if "Permission denied" in text:
+                text = "Пароль не подошёл (или вход по паролю на сервере выключен)."
+            raise ValueError(text[-600:] or f"ssh вернул код {proc.returncode}")
+        return text.replace("key-installed", "Ключ студии добавлен на сервер").strip()
+    except asyncio.TimeoutError:
+        raise ValueError("Сервер не ответил за 40 секунд (адрес, порт, firewall?)")
+    finally:
+        password = ""
+        env.pop("AISTUDIO_SSH_PASS", None)
+        try:
+            os.remove(askpass)
+        except OSError:
+            pass
 
 
 async def test_server(user_id: int, sid: int) -> str:
