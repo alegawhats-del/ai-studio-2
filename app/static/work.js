@@ -231,9 +231,11 @@
         return box;
       };
       b.append(btn("+ Добавить сервер", () => { list.prepend(form(null)); }, "btn btn-sm"));
+      let headed = false;
       for (const s of d.servers) {
+        if (s.foreign && !headed) { headed = true; list.append(el("h4", "form-h", "Серверы сотрудников")); }
         const card = el("div", "srv-card");
-        card.innerHTML = `<div class="task-top"><span class="task-title">${esc(s.name)}</span><span class="task-meta">${esc(s.username)}@${esc(s.host)}:${s.port}${s.auto ? " · без подтверждений" : ""}</span></div>${s.note ? `<div class="skill-desc">${esc(s.note)}</div>` : ""}`;
+        card.innerHTML = `<div class="task-top"><span class="task-title">${esc(s.name)}${s.foreign ? ` <span class="task-meta">· ${esc(s.user)}</span>` : ""}</span><span class="task-meta">${esc(s.username)}@${esc(s.host)}:${s.port}${s.auto ? " · без подтверждений" : ""}</span></div>${s.note ? `<div class="skill-desc">${esc(s.note)}</div>` : ""}`;
         const out = el("pre", "srv-out"); out.hidden = true;
         const acts = el("div", "task-acts");
         acts.append(
@@ -396,7 +398,7 @@
     }
     async function loadServers() {
       srvSel.innerHTML = "";
-      try { const d = await api("/api/servers"); for (const s of d.servers) srvSel.append(new Option(s.name, s.id)); } catch (_) {}
+      try { const d = await api("/api/servers"); for (const s of d.servers) srvSel.append(new Option(s.name + (s.foreign ? ` (${s.user})` : ""), s.id)); } catch (_) {}
       if (!srvSel.options.length) srvSel.append(new Option("Нет серверов", ""));
     }
     function sync() {

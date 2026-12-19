@@ -85,17 +85,38 @@ def _pub(r) -> dict:
             "auto": bool(r["auto"]), "note": r["note"], "pub": r["pub"], "has_key": bool(r["key_enc"])}
 
 
+def _is_owner(user_id) -> bool:
+    try:
+        return bool(user_id) and user_id == db.owner_id()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def servers(user_id: int) -> list:
-    return [_pub(r) for r in db.q("SELECT * FROM servers WHERE user_id=? ORDER BY name", (user_id,))]
+    """Серверы пользователя. Главному администратору — ещё и серверы всех сотрудников (с пометкой, чей)."""
+    own = [_pub(r) for r in db.q("SELECT * FROM servers WHERE user_id=? ORDER BY name", (user_id,))]
+    if not _is_owner(user_id):
+        return own
+    rows = db.q("SELECT s.*, u.username AS owner_name FROM servers s JOIN users u ON u.id=s.user_id "
+                "WHERE s.user_id<>? ORDER BY u.username, s.name", (user_id,))
+    return own + [dict(_pub(r), user=r["owner_name"], foreign=True) for r in rows]
 
 
 def server(user_id: int, sid=None, name: str = ""):
+    owner = _is_owner(user_id)
     if sid:
+        if owner:
+            return db.q1("SELECT * FROM servers WHERE id=?", (int(sid),))
         return db.q1("SELECT * FROM servers WHERE id=? AND user_id=?", (int(sid), user_id))
     if name:
         n = name.strip().lower()
-        for r in db.q("SELECT * FROM servers WHERE user_id=?", (user_id,)):
-            if r["name"].lower() == n or r["host"].lower() == n:
+        rows = db.q("SELECT * FROM servers WHERE user_id=?", (user_id,))
+        if owner:  # сначала свои, потом сотрудников; «имя (логин)» — точно чей
+            rows = list(rows) + list(db.q("SELECT s.*, u.username AS owner_name FROM servers s JOIN users u ON u.id=s.user_id "
+                                          "WHERE s.user_id<>?", (user_id,)))
+        for r in rows:
+            full = f"{r['name']} ({r['owner_name']})".lower() if "owner_name" in r.keys() else ""
+            if r["name"].lower() == n or r["host"].lower() == n or (full and full == n):
                 return r
     return None
 
@@ -151,7 +172,10 @@ def save_server(user_id: int, data: dict, sid=None) -> dict:
         fields.update(key_enc=_enc(data["private_key"].strip() + "\n"), pub=pub)
     if sid:
         sets = ", ".join(f"{k}=?" for k in fields)
-        db.ex(f"UPDATE servers SET {sets} WHERE id=? AND user_id=?", (*fields.values(), sid, user_id))
+        if _is_owner(user_id):  # главный администратор может править и серверы сотрудников
+            db.ex(f"UPDATE servers SET {sets} WHERE id=?", (*fields.values(), sid))
+        else:
+            db.ex(f"UPDATE servers SET {sets} WHERE id=? AND user_id=?", (*fields.values(), sid, user_id))
     else:
         if "key_enc" not in fields:
             raise ValueError("Нужен ключ: сгенерируй новый или вставь свой приватный ключ")
@@ -161,9 +185,13 @@ def save_server(user_id: int, data: dict, sid=None) -> dict:
 
 
 def delete_server(user_id: int, sid: int):
-    for k in [k for k, s in _sessions.items() if s.target == f"srv:{sid}" and s.user_id == user_id]:
+    owner = _is_owner(user_id)
+    for k in [k for k, s in _sessions.items() if s.target == f"srv:{sid}" and (owner or s.user_id == user_id)]:
         _sessions.pop(k).close()
-    db.ex("DELETE FROM servers WHERE id=? AND user_id=?", (sid, user_id))
+    if owner:
+        db.ex("DELETE FROM servers WHERE id=?", (sid,))
+    else:
+        db.ex("DELETE FROM servers WHERE id=? AND user_id=?", (sid, user_id))
 
 
 def _keyfile(srv) -> str:
@@ -441,7 +469,8 @@ def targets(user: dict, owner: bool) -> list:
     if owner and tools.server_access_on():
         out.append({"id": "root", "title": "Сервер студии (root)", "kind": "root"})
     for s in servers(user["id"]):
-        out.append({"id": f"srv:{s['id']}", "title": s["name"], "kind": "server", "host": s["host"], "auto": s["auto"]})
+        out.append({"id": f"srv:{s['id']}", "title": s["name"] + (f" ({s['user']})" if s.get("foreign") else ""),
+                    "kind": "server", "host": s["host"], "auto": s["auto"], "foreign": bool(s.get("foreign"))})
     return out
 
 
