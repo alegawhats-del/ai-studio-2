@@ -33,6 +33,7 @@ log = logging.getLogger("aistudio.term")
 
 BUF_MAX = 512 * 1024          # сколько последних байт терминала держим (для новых вкладок и для ИИ)
 IDLE_CLOSE = 4 * 3600          # сессию без вкладок и без вывода закрываем через 4 часа
+SRV_IDLE_CLOSE = 15 * 60       # подключение к удалённому серверу — через 15 минут тишины: не держать единственный слот сервера зря
 SSH_DIR = os.path.join(db.DATA_DIR, "ssh")
 KEY_FILE = os.path.join(db.DATA_DIR, "secret.key")
 
@@ -207,9 +208,12 @@ def _keyfile(srv) -> str:
 
 def _ssh_base(srv, keyfile: str) -> list:
     os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    # ControlMaster: терминал, туннели превью и проверки идут внутри ОДНОГО TCP-подключения к серверу,
+    # чтобы не занимать лишние подключения (у многих серверов их лимит — одно)
     return ["ssh", "-i", keyfile, "-p", str(srv["port"]), "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={os.path.join(SSH_DIR, 'known_hosts')}",
-            "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15"]
+            "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15",
+            "-o", "ControlMaster=auto", "-o", f"ControlPath={os.path.join(SSH_DIR, 'cm-%C')}", "-o", "ControlPersist=120"]
 
 
 async def install_key(user_id: int, sid: int, password: str) -> str:
@@ -320,6 +324,8 @@ class Session:
         self.keyfile = ""
         self.used = time.time()
         self.ai_busy = asyncio.Lock()
+        self.ai_at = 0.0         # когда ИИ последний раз что-то делал в этой сессии
+        self.ctl = None          # команда ssh -O exit для общего подключения к серверу
         self.dead = False
         self.fresh = True        # только что открыта: сначала дождаться приглашения (баннер SSH, загрузка оболочки)
 
@@ -421,6 +427,14 @@ class Session:
         return t[-chars:]
 
     def close(self):
+        if self.ctl:
+            # закрыли сессию — отпускаем и общее подключение к серверу, чтобы слот сразу освободился
+            # (туннели превью к этому серверу тоже закроются)
+            try:
+                subprocess.run(self.ctl, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            self.ctl = None
         if self.proc and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGHUP)
@@ -470,7 +484,8 @@ def targets(user: dict, owner: bool) -> list:
         out.append({"id": "root", "title": "Сервер студии (root)", "kind": "root"})
     for s in servers(user["id"]):
         out.append({"id": f"srv:{s['id']}", "title": s["name"] + (f" ({s['user']})" if s.get("foreign") else ""),
-                    "kind": "server", "host": s["host"], "auto": s["auto"], "foreign": bool(s.get("foreign"))})
+                    "kind": "server", "host": s["host"], "auto": s["auto"], "foreign": bool(s.get("foreign")),
+                    "state": server_state(s["id"])})
     return out
 
 
@@ -501,7 +516,26 @@ def resolve_target(user: dict, owner: bool, target: str) -> str:
 
 
 def session_key(user_id: int, ws: str, target: str) -> str:
+    # к удалённому серверу — одно подключение на всю студию: все чаты, ИИ и люди работают в одной SSH-сессии.
+    # Многие серверы держат только одно подключение, а второе выбивает первое
+    if target.startswith("srv:"):
+        return hashlib.sha1(f"srv|{target}".encode()).hexdigest()[:20]
     return hashlib.sha1(f"{user_id}|{ws}|{target}".encode()).hexdigest()[:20]
+
+
+def _can_see(s, user_id: int) -> bool:
+    if s.target.startswith("srv:"):
+        return s.user_id == user_id or server(user_id, sid=int(s.target[4:])) is not None
+    return s.user_id == user_id
+
+
+def server_state(sid: int) -> dict:
+    """Кто сейчас на сервере: открыта ли сессия студии, работает ли в ней ИИ, печатал ли человек."""
+    s = _sessions.get(session_key(0, "", f"srv:{sid}"))
+    if not s or not s.alive():
+        return {"open": False, "ai": False, "human": False}
+    now = time.time()
+    return {"open": True, "ai": s.ai_busy.locked() or now - s.ai_at < 90, "human": now - s.human_at < 90}
 
 
 async def open_session(user: dict, ws: str, target: str) -> Session:
@@ -538,6 +572,7 @@ async def open_session(user: dict, ws: str, target: str) -> Session:
         s = Session(key, user["id"], ws, target, srv["name"])
         s.keyfile = _keyfile(srv)
         env = _env(os.path.expanduser("~"))
+        s.ctl = _ssh_base(srv, s.keyfile) + ["-O", "exit", f"{srv['username']}@{srv['host']}"]
         s.start(_ssh_base(srv, s.keyfile) + ["-tt", f"{srv['username']}@{srv['host']}"], env, ws, False)
     _sessions[key] = s
     if _reaper is None or _reaper.done():
@@ -551,7 +586,7 @@ def find(user_id: int, ws: str, target: str):
 
 
 def sessions_for(user_id: int, ws: str) -> list:
-    return [s for s in _sessions.values() if s.user_id == user_id and s.ws == ws and s.alive()]
+    return [s for s in _sessions.values() if s.alive() and _can_see(s, user_id) and (s.ws == ws or s.target.startswith("srv:"))]
 
 
 def close(user_id: int, ws: str, target: str):
@@ -562,9 +597,13 @@ def close(user_id: int, ws: str, target: str):
 
 async def _reap():
     while True:
-        await asyncio.sleep(120)
+        await asyncio.sleep(60)
         now = time.time()
-        for k in [k for k, s in _sessions.items() if (not s.subs and now - s.used > IDLE_CLOSE) or s.dead and now - s.used > 600]:
+
+        def idle(s):
+            limit = SRV_IDLE_CLOSE if s.target.startswith("srv:") else IDLE_CLOSE
+            return not s.subs and not s.ai_busy.locked() and now - max(s.used, s.ai_at, s.human_at) > limit
+        for k in [k for k, s in _sessions.items() if idle(s) or s.dead and now - s.used > 600]:
             s = _sessions.pop(k, None)
             if s:
                 s.close()
@@ -620,6 +659,13 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         s.fresh = False
         await _settle(s, 0, 25, 1.0)
         banner = s.text_since(0)
+        if target.startswith("srv:") and not s.alive():
+            # сервер закрыл подключение сразу: часто так бывает, когда к нему уже подключены в другой программе
+            _sessions.pop(s.key, None)
+            raise RuntimeError(
+                f"Сервер «{s.title}» не принял подключение или сразу его закрыл.\n{_trim(banner)[-800:]}\n\n"
+                "Если к серверу одновременно допускается только одно подключение, кто-то уже подключён к нему в другой программе "
+                "(PuTTY, Termius, MobaXterm, панель хостера). Попроси пользователя отключиться там и повтори.")
         s.ai_pos = s.total
         if action == "run" and banner.strip() and target.startswith("srv:"):
             meta["banner"] = True
@@ -642,6 +688,7 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         if not seq:
             raise RuntimeError("Укажи keys: например ctrl-c, enter, q или текст")
         async with s.ai_busy:
+            s.ai_at = time.time()
             start = s.total
             s.write(seq.encode())
             done, _ = await _settle(s, start, float(args.get("wait") or 6), 0.4)
@@ -656,6 +703,7 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         cmd = cmd.replace("\r", "")
     wait = max(2.0, min(float(args.get("wait") or 30), 600))
     async with s.ai_busy:
+        s.ai_at = time.time()
         # то, что пользователь делал до этой команды, тоже отдаём модели
         before = s.text_since(s.ai_pos) if s.human_since_ai else ""
         start = s.total
@@ -663,6 +711,7 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         done, quiet = await _settle(s, start, wait)
         out = s.text_since(start)
         s.ai_pos, s.human_since_ai = s.total, 0
+        s.ai_at = time.time()
     meta.update(command=cmd[:300], finished=done)
     note = "" if done else ("\n\n[Команда ещё выполняется или ждёт ввода. Посмотреть дальше — action=read; прервать — keys=ctrl-c; "
                             "ответить программе — keys с текстом.]" if quiet else
@@ -698,7 +747,7 @@ async def tunnel(user_id: int, sid: int, remote_port: int) -> int:
     """Пробросить порт удалённого сервера на 127.0.0.1 студии (ssh -L). Возвращает локальный порт."""
     key = (user_id, sid, remote_port)
     t = _tunnels.get(key)
-    if t and t["proc"].returncode is None:
+    if t and _port_open(t["port"]):
         t["used"] = time.time()
         return t["port"]
     srv = server(user_id, sid)
@@ -710,19 +759,33 @@ async def tunnel(user_id: int, sid: int, remote_port: int) -> int:
         *_ssh_base(srv, kf), "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
         "-L", f"127.0.0.1:{lp}:127.0.0.1:{int(remote_port)}", f"{srv['username']}@{srv['host']}",
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    # если подключение к серверу уже есть, ssh отдаёт проброс ему (ControlMaster) и сам сразу выходит с кодом 0
+    ok = False
     for _ in range(60):
         await asyncio.sleep(0.25)
-        if proc.returncode is not None:
-            err = (await proc.stderr.read()).decode(errors="replace")
-            os.remove(kf)
-            raise ValueError("Туннель не поднялся: " + err[-400:])
+        if _port_open(lp):
+            ok = True
+            break
+        if proc.returncode not in (None, 0):
+            break
+    if not ok:
+        err = (await proc.stderr.read()).decode(errors="replace") if proc.returncode is not None else ""
         try:
-            with socket.create_connection(("127.0.0.1", lp), 0.3):
-                break
-        except OSError:
-            continue
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        os.remove(kf)
+        raise ValueError("Туннель не поднялся: " + (err[-400:] or "порт не открылся"))
     _tunnels[key] = {"proc": proc, "port": lp, "used": time.time(), "keyfile": kf}
     return lp
+
+
+def _port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), 0.3):
+            return True
+    except OSError:
+        return False
 
 
 def close_all():

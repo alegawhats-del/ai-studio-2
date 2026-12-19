@@ -1493,6 +1493,17 @@ function stepLabel(p) {
     case "write_notes": return run ? "Записываю заметки" : "Записал заметки";
     case "use_skill": return (run ? "Открываю навык " : "Открыл навык ") + b(a.name || "");
     case "share_files": return (run ? "Упаковываю: " : p.status === "error" ? "Не упаковал: " : "Отдал файлом: ") + b((p.meta && p.meta.files && p.meta.files[0] && p.meta.files[0].path) || a.archive || a.paths || "");
+    case "terminal": {
+      const m = p.meta || {}, where = m.title ? ` «${m.title}»` : "";
+      const tg = String(m.target || a.target || "");
+      const srv = tg.startsWith("srv:") || (!!tg && !["local", "root", "workspace", "папка", "server", "сервер студии"].includes(tg));
+      const act = (a.action || "run").toLowerCase();
+      const hint = srv && run ? " — не подключайся к этому серверу из другой программы, пока ИИ работает" : "";
+      if (act === "read") return (run ? "Смотрю терминал" : "Посмотрел терминал") + where;
+      if (act === "open" || act === "list") return (run ? "Открываю терминал" : "Открыл терминал") + where + hint;
+      if (act === "keys" || act === "key" || act === "send") return (run ? "Нажимаю в терминале" : "Нажал в терминале") + where + ": " + b(a.keys || a.text || "");
+      return (p.status === "denied" ? "Не выполнено" : run ? "Выполняю" : "Выполнил") + (srv ? " на сервере" : "") + where + ": " + b(a.command || "") + hint;
+    }
     case "run_command": return (p.status === "denied" ? "Не выполнено: " : run ? "Выполняю: " : "Выполнил: ") + b(a.command);
     case "server_command": return (p.status === "denied" ? "Не выполнено на сервере: " : run ? "Выполняю на сервере: " : "Выполнил на сервере: ") + b(a.command);
     case "user_rules": return (a.action === "show" || !a.action ? "Посмотрел правила для " : p.status === "denied" ? "Правила не изменены для " : run ? "Меняю правила для " : "Изменил правила для ") + b(a.username);

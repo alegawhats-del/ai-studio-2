@@ -111,3 +111,9 @@ body.work-resizing iframe, body.work-resizing .term-host { pointer-events: none;
   .work-resize { display: none; }
   .work-tabs button { padding: 0 9px; font-size: 13px; }
 }
+
+/* предупреждение: у сервера одно подключение */
+.term-warn { flex: none; padding: 9px 12px; font-size: 13px; line-height: 1.5; color: var(--text-2); background: color-mix(in srgb, var(--light) 10%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--light) 35%, transparent); }
+.term-warn[hidden] { display: none; }
+.term-warn.busy { background: color-mix(in srgb, #F5C451 16%, var(--panel)); border-color: color-mix(in srgb, #F5C451 50%, transparent); }
+.term-warn.boxed { border: 1px solid color-mix(in srgb, var(--light) 35%, transparent); border-radius: var(--r-m); margin-bottom: 10px; }

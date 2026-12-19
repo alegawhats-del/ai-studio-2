@@ -74,7 +74,26 @@
   /* ---------------- ТЕРМИНАЛ ---------------- */
   const Term = (function () {
     const sess = {}; // target -> {term, fit, ws, box}
-    let cur = null, targets = [], bar, tabs, host, sel;
+    let cur = null, targets = [], bar, tabs, host, sel, warn, statePoll = 0;
+    // предупреждение про единственное подключение к серверу
+    function drawWarn() {
+      if (!warn) return;
+      const t = targets.find((x) => x.id === cur);
+      if (!t || t.kind !== "server") { warn.hidden = true; return; }
+      const st = t.state || {};
+      warn.hidden = false;
+      warn.classList.toggle("busy", !!st.ai);
+      warn.innerHTML = (st.ai
+        ? `<b>Сейчас на сервере «${esc(t.title)}» работает ИИ.</b> Не подключайся к этому серверу из другой программы (PuTTY, Termius, MobaXterm, консоль хостера) — у сервера может быть только одно подключение, и ты собьёшь ИИ. Смотреть и помогать можно прямо здесь: это то же подключение.`
+        : `<b>К серверу — одно подключение на всех.</b> Этот терминал, ты и ИИ работают в одном подключении. Пока ИИ работает на сервере, не заходи на него из другой программы (PuTTY, Termius, MobaXterm). Хочешь подключиться сам снаружи — сначала закрой здесь сессию кнопкой ✕, и не давай ИИ заданий на этот сервер, пока не отключишься.`);
+    }
+    function pollState() {
+      clearInterval(statePoll);
+      statePoll = setInterval(async () => {
+        if (!W.open || W.tab !== "term" || document.hidden || !cur || !cur.startsWith("srv:")) return;
+        try { const r = await api(`/api/term/targets?chat_id=${state.chatId}`); targets = r.targets || targets; drawWarn(); } catch (_) {}
+      }, 5000);
+    }
     function theme() {
       return light()
         ? { background: "#FBFBF9", foreground: "#1F2328", cursor: "#1F2328", selectionBackground: "#CFE3FF", black: "#1F2328", green: "#1A7F37", blue: "#0550AE", yellow: "#9A6700", red: "#CF222E", cyan: "#1B7C83", magenta: "#8250DF", white: "#6E7781", brightBlack: "#57606A" }
@@ -93,7 +112,8 @@
         btn(icon("refresh"), () => cur && restart(cur), "icon-btn", "Новая сессия: закрыть эту и открыть заново"),
         btn(icon("x"), () => cur && closeSess(cur), "icon-btn", "Закрыть сессию"));
       host = el("div", "term-host");
-      p.append(bar, host);
+      warn = el("div", "term-warn"); warn.hidden = true;
+      p.append(bar, warn, host);
       const r = await loadTargets();
       if (!targets.length) {
         bar.hidden = true;
@@ -164,6 +184,8 @@
       if (s.dead || (s.ws && s.ws.readyState > 1)) { drop(target); connect(target, true); }
       if (sel) sel.value = target;
       drawTabs();
+      drawWarn();
+      pollState();
       setTimeout(() => { const x = sess[target]; if (x) { doFit(x); x.term.focus(); } }, 30);
     }
     function drop(target) {
@@ -184,7 +206,7 @@
       const rest = Object.keys(sess);
       if (rest.length) open(rest[0]); else { cur = null; drawTabs(); host.querySelectorAll(".work-empty").forEach((x) => x.remove()); host.append(el("div", "work-empty", "Сессия закрыта. Выбери, где открыть терминал, в списке сверху.")); }
     }
-    function reset() { for (const t of Object.keys(sess)) drop(t); cur = null; }
+    function reset() { clearInterval(statePoll); for (const t of Object.keys(sess)) drop(t); cur = null; }
     function fit() { for (const s of Object.values(sess)) doFit(s); }
     async function refreshTargets() { if (!sel) return; if (bar.hidden) { init(); return; } await loadTargets(); fillSelect(); drawTabs(); }
     return { init, reset, fit, shown: fit, refreshTargets, open, retheme: () => { for (const s of Object.values(sess)) s.term.options.theme = theme(); } };
@@ -195,6 +217,11 @@
     function open() { openSheet([{ id: "servers", label: "Серверы", render }], "servers"); }
     async function render(b) {
       b.innerHTML = "";
+      if (!state.me.is_owner) {
+        const w = el("div", "term-warn boxed");
+        w.innerHTML = "<b>Важно: к серверу может быть только одно подключение.</b> Когда даёшь ИИ задание на сервере — отключись от этого сервера в своей программе (PuTTY, Termius, MobaXterm, консоль хостера), иначе вы будете выбивать друг друга. Смотреть, что делает ИИ, и помогать ему — в панели «Терминал»: это то же подключение. Хочешь поработать сам через свою программу — дождись, пока ИИ закончит, и закрой сессию в панели кнопкой ✕.";
+        b.append(w);
+      }
       b.append(el("p", "muted", "Серверы, к которым ИИ и ты подключаетесь по SSH из панели «Терминал». Ключ хранится на сервере студии в зашифрованном виде и в разговор с моделью не попадает. Команды ИИ на сервере подтверждаешь ты, если не включить «без подтверждений»."));
       let d;
       try { d = await api("/api/servers"); } catch (e) { b.append(el("div", "muted", e.message)); return; }
