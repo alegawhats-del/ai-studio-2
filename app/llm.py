@@ -832,7 +832,7 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         )
     else:
         lines.append("Доступа в интернет в этом сообщении нет. Если нужны свежие данные, скажи пользователю включить «Интернет».")
-    if agent or can_exec:
+    if True:  # терминал: рабочая папка (если есть право команд) и/или свои серверы пользователя
         try:
             from . import term
             owner = bool(user.get("is_admin")) and user.get("id") == db.owner_id()

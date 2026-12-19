@@ -96,7 +96,11 @@
       p.append(bar, host);
       const r = await loadTargets();
       if (!targets.length) {
-        host.innerHTML = `<div class="work-empty">Терминал доступен тем, кому разрешено запускать команды. Попроси администратора включить это в Админке → Пользователи.</div>`;
+        bar.hidden = true;
+        const box = el("div", "work-empty");
+        box.innerHTML = "Добавь свой сервер — по SSH к нему будете подключаться и ты, и ИИ: можно дать задание «зайди на сервер и настрой…».<br><br>";
+        box.append(btn("+ Добавить сервер", () => Servers.open(), "btn btn-accent"));
+        host.append(box);
         return;
       }
       fillSelect();
@@ -182,7 +186,7 @@
     }
     function reset() { for (const t of Object.keys(sess)) drop(t); cur = null; }
     function fit() { for (const s of Object.values(sess)) doFit(s); }
-    async function refreshTargets() { if (!sel) return; await loadTargets(); fillSelect(); drawTabs(); }
+    async function refreshTargets() { if (!sel) return; if (bar.hidden) { init(); return; } await loadTargets(); fillSelect(); drawTabs(); }
     return { init, reset, fit, shown: fit, refreshTargets, open, retheme: () => { for (const s of Object.values(sess)) s.term.options.theme = theme(); } };
   })();
 

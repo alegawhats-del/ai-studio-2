@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import automem, checks, comfy, db, gpu, llm, mcp, sched, selfupdate, tools
+from . import automem, checks, comfy, db, gpu, llm, mcp, sched, selfupdate, term, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -234,7 +234,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                  "image_gen": bool(comfy.choose_slot("image", 0)),
                  "video": bool(comfy.choose_slot("video", 0) or comfy.choose_slot("video", 1))}
     tool_defs = tools.schemas(web, agent_on, can_exec, github=tools.gh_can_push(full_user), owner=is_owner,
-                              self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]), repo=repo_on)
+                              self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]), repo=repo_on,
+                              servers=bool(term.servers(user["id"])))
     if agent_on:
         try:
             tool_defs += await mcp.tool_defs(full_user)

@@ -447,10 +447,17 @@ def targets(user: dict, owner: bool) -> list:
 
 def resolve_target(user: dict, owner: bool, target: str) -> str:
     """Нормализовать цель: local, root или srv:ID (в том числе по имени сервера). Ошибка — если нельзя."""
-    t = (target or "local").strip()
+    t = (target or "").strip()
+    local_ok = bool(user.get("is_admin") or user.get("can_exec"))
+    if not t and not local_ok:
+        own = servers(user["id"])
+        if len(own) == 1:
+            t = f"srv:{own[0]['id']}"  # единственный сервер пользователя — цель по умолчанию
     if t in ("local", "", "папка", "workspace"):
-        if not (user.get("is_admin") or user.get("can_exec")):
-            raise PermissionError("Нет права запускать команды")
+        if not local_ok:
+            names = ", ".join(s["name"] for s in servers(user["id"]))
+            raise PermissionError("Команды в рабочей папке студии этому пользователю не разрешены"
+                                  + (f". Укажи target — один из серверов: {names}" if names else ""))
         return "local"
     if t in ("root", "server", "сервер студии"):
         if not (owner and tools.server_access_on()):
@@ -576,7 +583,7 @@ async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, 
         lines = [f"- {t['id']}: {t['title']}" + (f" ({t['host']})" if t.get("host") else "") for t in targets(user, owner)]
         open_ = [s.target for s in sessions_for(user["id"], ws)]
         return ("Куда можно открыть терминал:\n" + "\n".join(lines) + ("\nОткрыты сейчас: " + ", ".join(open_) if open_ else "")), {"action": action}
-    target = resolve_target(user, owner, args.get("target") or "local")
+    target = resolve_target(user, owner, args.get("target") or "")
     s = await open_session(user, ws, target)
     meta = {"action": action, "target": target, "title": s.title}
     if s.fresh:
@@ -718,8 +725,11 @@ def describe(user: dict, owner: bool) -> str:
     if not ts:
         return ""
     srv = [t for t in ts if t["kind"] == "server"]
+    goals = ([("local — рабочая папка")] if any(t["kind"] == "local" for t in ts) else []) \
+        + (["root — сервер студии"] if any(t["kind"] == "root" for t in ts) else []) \
+        + (["серверы пользователя (target — имя сервера): " + ", ".join(f"{t['title']} ({t['host']})" for t in srv)] if srv else [])
     return ("Общий терминал (инструмент terminal): живая сессия, которую пользователь видит в панели «Терминал» и может печатать в неё сам. "
-            "Цели: local — рабочая папка" + (", root — сервер студии" if any(t["kind"] == "root" for t in ts) else "")
-            + (", серверы пользователя: " + ", ".join(f"{t['title']} ({t['host']})" for t in srv) if srv else "")
-            + ". Используй его для долгих процессов (dev-сервер, сборка, логи), интерактивных программ и работы на удалённых серверах. "
+            "Цели: " + "; ".join(goals)
+            + ". Используй его для долгих процессов (dev-сервер, сборка, логи), интерактивных программ и работы на удалённых серверах: "
+              "на серверах пользователя можно выполнять любые команды, которые нужны для задачи (установка, настройка, деплой, диагностика). "
               "Чтобы посмотреть, что делал пользователь, — action=read.")

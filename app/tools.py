@@ -1058,17 +1058,22 @@ def chat_repo(chat_id: int) -> str:
 
 
 def schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
-            project: bool = False, repo: bool = False):
-    t = _schemas(web, agent, can_exec, github, owner, self_repo, media, project)
+            project: bool = False, repo: bool = False, servers: bool = False):
+    t = _schemas(web, agent, can_exec, github, owner, self_repo, media, project, servers)
+    want = set()
     if repo and not agent:
+        want |= REPO_TOOLS
+    if servers and not agent:
+        want.add("terminal")  # свои серверы доступны и в обычном чате, без режима агента
+    if want:
         have = {x["function"]["name"] for x in t}
-        extra = _schemas(web, True, False, github, owner, self_repo, None, project)
-        t += [x for x in extra if x["function"]["name"] in REPO_TOOLS and x["function"]["name"] not in have]
+        extra = _schemas(web, True, False, github, owner, self_repo, None, project, servers)
+        t += [x for x in extra if x["function"]["name"] in want and x["function"]["name"] not in have]
     return t
 
 
 def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner: bool = False, self_repo: str = "", media: dict | None = None,
-             project: bool = False):
+             project: bool = False, servers: bool = False):
     scopes = ["personal"] + (["project"] if project else []) + (["shared"] if owner else [])
     from . import skills as _skills
     t = []
@@ -1224,7 +1229,7 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
                     {"path": ("string", "Папка с копией репозитория"), "title": ("string", "Короткое название изменения"),
                      "description": ("string", "Что и зачем поменял, как проверил, на что обратить внимание")}, ["path", "title", "description"])
             )
-        if can_exec or owner:
+        if can_exec or owner or servers:
             t.append(
                 _fn("terminal", "Общий терминал, который пользователь видит в панели «Терминал» и может печатать в него сам. "
                     "action: run — выполнить команду и дождаться вывода (долгие процессы: dev-сервер, сборка, логи — продолжают работать); "
