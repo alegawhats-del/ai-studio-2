@@ -71,6 +71,26 @@
   const tool = (...kids) => { const d = el("div", "work-tool"); d.append(...kids.filter(Boolean)); return d; };
   const btn = (label, fn, cls = "btn btn-sm btn-ghost", title = "") => { const b = el("button", cls); b.type = "button"; b.innerHTML = label; if (title) b.title = title; b.onclick = fn; return b; };
 
+  /* буфер обмена: работает и без https (запасной путь через скрытое поле) */
+  function copyText(t) {
+    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(t).catch(() => fallbackCopy(t)); return; }
+    fallbackCopy(t);
+  }
+  function fallbackCopy(t) {
+    const ta = document.createElement("textarea");
+    ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+  }
+  async function readClip() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) return await navigator.clipboard.readText();
+    } catch (_) {}
+    toast("Браузер не дал прочитать буфер — вставь через Ctrl+V", true);
+    return "";
+  }
+
   /* ---------------- ТЕРМИНАЛ ---------------- */
   const Term = (function () {
     const sess = {}; // target -> {term, fit, ws, box}
@@ -192,6 +212,24 @@
       ws.onopen = () => { s.dead = false; doFit(s); drawTabs(); };
       ws.onclose = () => { s.dead = true; drawTabs(); term.write("\r\n\x1b[2m[нет связи с терминалом — нажми ⟳, чтобы переподключиться]\x1b[0m\r\n"); };
       term.onData((d) => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: "in", d })); });
+      // копирование и вставка: Ctrl+V / Ctrl+Shift+V / Shift+Insert — вставка из буфера,
+      // Ctrl+C при выделенном тексте и Ctrl+Shift+C — копирование, правая кнопка — копировать выделенное или вставить
+      const copySel = () => { const t = term.getSelection(); if (t) { copyText(t); term.clearSelection(); return true; } return false; };
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== "keydown") return true;
+        const k = (e.key || "").toLowerCase(), mod = e.ctrlKey || e.metaKey;
+        if ((mod && k === "v") || (e.shiftKey && k === "insert")) return false;   // браузер сам вставит (событие paste)
+        if (mod && e.shiftKey && k === "c") { copySel(); e.preventDefault(); return false; }
+        if (mod && k === "c" && term.hasSelection()) { copySel(); e.preventDefault(); return false; }
+        if (e.metaKey && k === "c") return false;
+        return true;
+      });
+      box.addEventListener("contextmenu", async (e) => {
+        e.preventDefault();
+        if (copySel()) return toast("Скопировано");
+        const text = await readClip();
+        if (text) { term.paste(text); term.focus(); }
+      });
       term.onResize(({ cols, rows }) => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: "resize", c: cols, r: rows })); });
       new ResizeObserver(() => doFit(s)).observe(box);
       drawTabs();
