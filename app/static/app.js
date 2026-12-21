@@ -2033,7 +2033,12 @@ function stepsChip() {
   b.setAttribute("aria-pressed", state.opts.think === "steps");
   b.onclick = () => {
     state.opts.think = state.opts.think === "steps" ? "" : "steps";
-    saveOpts(); updateHint(); renderOpts();
+    // сама кнопка — сразу: панель под полем могут не перерисовать, пока открыто какое-нибудь меню
+    b.setAttribute("aria-pressed", state.opts.think === "steps");
+    saveOpts();
+    try { updateHint(); } catch (_) {}
+    if (openPop && $("#opts") && $("#opts").contains(openPop.anchor)) closePop();
+    renderOpts();
     toast(state.opts.think === "steps" ? "Пошагово: один шаг за раз, без долгих размышлений" : "Обычный режим ответа");
   };
   return b;
