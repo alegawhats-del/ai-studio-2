@@ -965,7 +965,7 @@ def _clean_options(mode: str, options: dict) -> dict:
         out = {"web": True, "agent": bool(o.get("agent"))}  # интернет доступен всегда: модель сама решает, когда искать
         if o.get("style") in llm.STYLES:
             out["style"] = o["style"]
-        if o.get("think") in ("fast", "deep"):
+        if o.get("think") in ("fast", "deep", "steps"):
             out["think"] = o["think"]
         if o.get("route") in ("architect", "agent") and llm.SPLIT:
             out["route"] = o["route"]   # иначе «авто»: Архитектор планирует и проверяет, Агент делает

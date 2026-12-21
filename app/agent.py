@@ -252,7 +252,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
         loop_role = route
     else:
         loop_role = "agent" if agent_on else "architect"
-    orchestrate = llm.SPLIT and route == "auto" and agent_on
+    steps_mode = opts.get("think") == "steps"  # «Пошагово»: быстрый вопрос-ответ — без плана, разбора и проверки Архитектора
+    orchestrate = llm.SPLIT and route == "auto" and agent_on and not steps_mode
     gate = sched.gate(loop_role)
     job["role"] = loop_role
     held = None
@@ -390,6 +391,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 log.warning("compaction failed chat=%s: %r", chat_id, e)
         yield {"type": "status", "text": "Читает контекст"}
         think = opts.get("think", "")
+        if think == "steps":
+            think = "fast"  # без размышлений и без отдельного прохода-разбора
         if think == "deep" and (sched.media.running or sched.media.waiting):
             think = ""
             opts = dict(opts, think="")
@@ -504,7 +507,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 yield {"type": "status", "text": "Читает контекст" if not trace else "Изучает результат и решает, что дальше"}
                 try:
                     stream = llm.stream_chat(base + trace, tool_defs or None, think, loop_role,
-                                             extra=llm.ANTI_LOOP if toolcall_retries else None)
+                                             extra=llm.ANTI_LOOP if toolcall_retries else ({"max_tokens": 3000} if steps_mode else None))
                     first = await stream.__anext__()
                 except StopAsyncIteration:
                     first = None

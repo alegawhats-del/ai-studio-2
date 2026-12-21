@@ -109,6 +109,7 @@ const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   git: '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 8.2v7.6M18 10.2c0 4-6 3-10.5 5.8"/>',
   clip: '<path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7L13 4.4a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.8 1.8 0 0 1-2.6-2.6L14.5 7.5"/>',
+  bolt: '<path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z"/>',
   spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/>',
   alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
@@ -1247,7 +1248,7 @@ function optionsTag(m) {
   const o = m.options || {}, parts = [];
   if (m.mode === "text") {
     if (o.agent) parts.push("агент");
-    if (o.think) parts.push({ fast: "быстро", deep: "глубокое мышление" }[o.think] || "");
+    if (o.think) parts.push({ fast: "быстро", deep: "глубокое мышление", steps: "пошагово" }[o.think] || "");
     if (o.style) parts.push({ brief: "коротко", detailed: "подробно", formal: "деловой", friendly: "дружелюбный" }[o.style] || "");
     if (!parts.length) return null;
   } else {
@@ -2023,6 +2024,20 @@ function moveAttachment(key, dir) {
   renderAttachments();
 }
 
+/* «Пошагово»: быстрый вопрос-ответ — ИИ даёт один шаг, ты присылаешь результат, он сразу даёт следующий */
+function stepsChip() {
+  const b = el("button", "chip");
+  b.type = "button";
+  b.innerHTML = icon("bolt") + "<span>Пошагово</span>";
+  b.title = "Быстрый режим вопрос-ответ: ИИ без долгих размышлений даёт по одному шагу (команду), ты присылаешь вывод — он сразу даёт следующий";
+  b.setAttribute("aria-pressed", state.opts.think === "steps");
+  b.onclick = () => {
+    state.opts.think = state.opts.think === "steps" ? "" : "steps";
+    saveOpts(); updateHint(); renderOpts();
+    toast(state.opts.think === "steps" ? "Пошагово: один шаг за раз, без долгих размышлений" : "Обычный режим ответа");
+  };
+  return b;
+}
 function toggleChip(key, label, ico, title) {
   const b = el("button", "chip");
   b.type = "button";
@@ -2202,7 +2217,7 @@ function dropdown({ value = "", options, title = "", cls = "chip", onChange, lab
 const TUNE = {
   route: ["Модель", [["", "Авто: план → работа → проверка"], ["architect", "Только Архитектор"], ["agent", "Только Агент"]]],
   style: ["Стиль", [["", "Обычный"], ["brief", "Коротко"], ["detailed", "Подробно"], ["formal", "Деловой"], ["friendly", "Дружелюбный"]]],
-  think: ["Мышление", [["", "Обычное"], ["fast", "Быстро"], ["deep", "Глубокое"]]],
+  think: ["Мышление", [["", "Обычное"], ["fast", "Быстро"], ["steps", "Пошагово: шаг → ответ → шаг"], ["deep", "Глубокое"]]],
 };
 function tuneKeys() { return state.status && state.status.split ? ["route", "style", "think"] : ["style", "think"]; }
 function tuneSummary() {
@@ -2210,7 +2225,7 @@ function tuneSummary() {
   for (const k of tuneKeys()) {
     const v = state.opts[k];
     if (!v) continue;
-    if (k === "think") out.push(v === "deep" ? "Глубоко" : "Быстро");
+    if (k === "think") { if (v !== "steps") out.push(v === "deep" ? "Глубоко" : "Быстро"); }
     else if (k === "route") out.push(v === "architect" ? "Архитектор" : "Агент");
     else { const o = TUNE[k][1].find((x) => x[0] === v); if (o) out.push(o[1]); }
   }
@@ -2301,6 +2316,7 @@ function renderOpts() {
     // в проекте агент работает всегда, кнопка там была бы лишь неактивной подсказкой — не показываем
     if (!inProjectNow()) box.append(toggleChip("agent", "Агент", "terminal", "Файлы, GitHub и запуск команд с твоего разрешения"));
     box.appendChild(repoChip());  // репозиторий можно выбрать и в обычном чате, без агента
+    box.appendChild(stepsChip());
     box.appendChild(tuneChip());
   } else if (state.mode === "image") {
     box.append(
