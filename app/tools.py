@@ -1231,15 +1231,23 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
             )
         if can_exec or owner or servers:
             t.append(
-                _fn("terminal", "Общий терминал, который пользователь видит в панели «Терминал» и может печатать в него сам. "
-                    "action: run — выполнить команду и дождаться вывода (долгие процессы: dev-сервер, сборка, логи — продолжают работать); "
-                    "read — новый вывод, в том числе что делал пользователь; keys — нажать клавиши (ctrl-c, enter, q, y или текст) "
-                    "для интерактивных программ; open — открыть терминал; list — куда можно подключиться. "
-                    "target: local (рабочая папка), root (сервер студии) или имя сервера пользователя из Настроек → Серверы (SSH). "
+                _fn("terminal", "Общий терминал, который пользователь видит в панели «Терминал» и может печатать в него сам. Через него ты "
+                    "сам работаешь на серверах пользователя по SSH и выполняешь там любые нужные команды. "
+                    "action: connect — подключить сервер по данным, которые пользователь дал в чате (host, username, password или private_key, port): "
+                    "студия один раз войдёт по паролю, поставит свой ключ и сохранит сервер в «Серверах»; run — выполнить команду и дождаться вывода "
+                    "(долгие процессы: dev-сервер, сборка, логи — продолжают работать); read — новый вывод, в том числе что делал пользователь; "
+                    "keys — нажать клавиши (ctrl-c, enter, q, y или текст) для интерактивных программ; open — открыть терминал; list — куда можно подключиться. "
+                    "target: local (рабочая папка), root (сервер студии) или имя сервера пользователя. "
+                    "Не пиши пользователю скрипты «выполни сам через ssh» — подключайся и делай сам. "
                     "Длинные строки (ключи, токены) не печатай в терминал целиком — клади их в файл.",
-                    {"action": ("string", "run, read, keys, open, list"), "target": ("string", "local, root или имя сервера"),
+                    {"action": ("string", "connect, run, read, keys, open, list"), "target": ("string", "local, root или имя сервера"),
                      "command": ("string", "Для run: команда bash"), "keys": ("string", "Для keys: ctrl-c, enter, q, y или текст"),
-                     "wait": ("integer", "Сколько секунд ждать вывода, по умолчанию 30 (до 600)")}, ["action"])
+                     "wait": ("integer", "Сколько секунд ждать вывода, по умолчанию 30 (до 600)"),
+                     "host": ("string", "Для connect: IP или домен сервера"), "port": ("integer", "Для connect: порт SSH, по умолчанию 22"),
+                     "username": ("string", "Для connect: пользователь SSH, обычно root"),
+                     "password": ("string", "Для connect: пароль из сообщения пользователя (используется один раз и не сохраняется)"),
+                     "private_key": ("string", "Для connect: приватный ключ, если пользователь дал ключ вместо пароля"),
+                     "name": ("string", "Для connect: короткое имя сервера, например «СУОТО»")}, ["action"])
             )
         if can_exec:
             t.append(
@@ -1340,9 +1348,17 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         return False
     if name == "terminal":
         a = args or {}
-        if (a.get("action") or "run").strip().lower() in ("read", "open", "list"):
-            return False
-        tgt = (a.get("target") or "local").strip()
+        if (a.get("action") or "run").strip().lower() in ("read", "open", "list", "connect"):
+            return False  # connect — пользователь сам дал в чате данные для входа; команды на сервере дальше идут по правилам сервера
+        tgt = (a.get("target") or "").strip()
+        if not tgt:
+            from . import term
+            uid = (ctx or {}).get("user_id")
+            u = db.q1("SELECT id,is_admin,can_exec FROM users WHERE id=?", (uid,)) if uid else None
+            try:
+                tgt = term.resolve_target(dict(u), bool(u and u["is_admin"] and u["id"] == db.owner_id()), "") if u else "local"
+            except PermissionError:
+                tgt = "local"
         if tgt in ("local", "", "папка", "workspace"):
             return needs_approval("run_command", ctx, a)
         if tgt in ("root", "server", "сервер студии"):

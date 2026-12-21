@@ -672,8 +672,67 @@ async def _settle(s: Session, start: int, wait: float, min_wait: float = 0.6):
     return False, False
 
 
+async def ai_connect(user: dict, args: dict) -> tuple[str, dict]:
+    """ИИ подключает сервер по данным, которые пользователь дал в чате: адрес, логин и пароль (или приватный ключ).
+    Сервер сохраняется в «Серверах» пользователя с ключом студии; пароль используется один раз и нигде не хранится."""
+    host = str(args.get("host") or "").strip()
+    username = str(args.get("username") or "root").strip() or "root"
+    port = int(args.get("port") or 22)
+    password = str(args.get("password") or "")
+    pkey = str(args.get("private_key") or "").strip()
+    if not host:
+        raise RuntimeError("Для connect нужен host (адрес сервера), username и password или private_key")
+    existing = next((r for r in db.q("SELECT * FROM servers WHERE user_id=?", (user["id"],))
+                     if r["host"].lower() == host.lower() and r["username"] == username and int(r["port"]) == port), None)
+    if existing and ai_blocked(existing["id"]):
+        raise PermissionError(f"Пользователь отключил ИИ от сервера «{existing['name']}». Не подключайся, пока он не вернёт доступ.")
+    if existing:
+        sid, name = existing["id"], existing["name"]
+        try:
+            await test_server(user["id"], sid)
+            return (f"Сервер уже подключён как «{name}» ({username}@{host}:{port}), вход по ключу работает. "
+                    f"Работай на нём: action=run, target=\"{name}\"."), {"action": "connect", "target": f"srv:{sid}", "title": name}
+        except ValueError:
+            pass
+        if pkey:
+            save_server(user["id"], {"name": name, "host": host, "port": port, "username": username, "auto": existing["auto"],
+                                     "note": existing["note"], "key_mode": "paste", "private_key": pkey}, sid)
+    else:
+        base = re.sub(r"[^\w .\-]", "", str(args.get("name") or host), flags=re.U).strip()[:40] or "Сервер"
+        name, i = base, 1
+        while db.q1("SELECT 1 FROM servers WHERE user_id=? AND lower(name)=lower(?)", (user["id"], name)):
+            i += 1
+            name = f"{base[:36]} {i}"
+        if not pkey and not password:
+            raise RuntimeError("Для первого подключения нужен пароль (password) или приватный ключ (private_key) из сообщения пользователя")
+        try:
+            srv = save_server(user["id"], {"name": name, "host": host, "port": port, "username": username, "auto": False,
+                                           "note": "Добавлен ИИ по данным из чата",
+                                           "key_mode": "paste" if pkey else "generate", "private_key": pkey})
+        except ValueError as e:
+            raise RuntimeError(str(e))
+        sid = srv["id"]
+    if not pkey:
+        if not password:
+            raise RuntimeError("Для первого подключения нужен пароль (password) или приватный ключ (private_key) из сообщения пользователя")
+        try:
+            await install_key(user["id"], sid, password)
+        except ValueError as e:
+            if not existing:
+                db.ex("DELETE FROM servers WHERE id=?", (sid,))  # не оставляем недоделанный сервер в списке
+            raise RuntimeError(f"Не удалось войти на {username}@{host}:{port}: {e}")
+    try:
+        info = await test_server(user["id"], sid)
+    except ValueError as e:
+        raise RuntimeError(f"Сервер добавлен как «{name}», но вход по ключу не прошёл: {e}")
+    return (f"Подключено: {username}@{host}:{port}, сохранён в «Серверах» как «{name}». Пароль не сохранён, дальше вход по ключу студии.\n{info}\n"
+            f"Теперь работай на нём: action=run, target=\"{name}\"."), {"action": "connect", "target": f"srv:{sid}", "title": name}
+
+
 async def ai_action(user: dict, owner: bool, ws: str, args: dict) -> tuple[str, dict]:
     action = (args.get("action") or "run").strip().lower()
+    if action == "connect":
+        return await ai_connect(user, args)
     if action == "list":
         lines = [f"- {t['id']}: {t['title']}" + (f" ({t['host']})" if t.get("host") else "") for t in targets(user, owner)]
         open_ = [s.target for s in sessions_for(user["id"], ws)]
@@ -847,8 +906,11 @@ def server_auto(user_id: int, target: str) -> bool:
 def describe(user: dict, owner: bool) -> str:
     """Строка для системного промта: какие терминалы доступны."""
     ts = targets(user, owner)
+    connect = ("Если пользователь дал в чате адрес сервера и логин с паролем (или ключ) и просит что-то сделать на сервере — "
+               "подключись сам: terminal action=connect (host, username, password, port), потом action=run с target — именем сервера. "
+               "Не пиши пользователю скрипты, чтобы он выполнял их сам, и не говори, что у тебя нет SSH: он у тебя есть. ")
     if not ts:
-        return ""
+        return "Общий терминал (инструмент terminal): твои SSH-подключения к серверам пользователя, их видно в панели «Терминал». " + connect
     srv = [t for t in ts if t["kind"] == "server"]
     goals = ([("local — рабочая папка")] if any(t["kind"] == "local" for t in ts) else []) \
         + (["root — сервер студии"] if any(t["kind"] == "root" for t in ts) else []) \
@@ -857,4 +919,5 @@ def describe(user: dict, owner: bool) -> str:
             "Цели: " + "; ".join(goals)
             + ". Используй его для долгих процессов (dev-сервер, сборка, логи), интерактивных программ и работы на удалённых серверах: "
               "на серверах пользователя можно выполнять любые команды, которые нужны для задачи (установка, настройка, деплой, диагностика). "
+            + connect +
               "Чтобы посмотреть, что делал пользователь, — action=read.")

@@ -185,7 +185,8 @@ def _args_public(name, args, ws=None):
     if name == "check_code":
         return {"paths": str(args.get("paths") or "")[:600]}
     if name == "terminal":
-        return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys") if args.get(k)}
+        # пароль и ключ для connect в интерфейс и историю не попадают
+        return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys", "host", "port", "username", "name") if args.get(k)}
     if name == "use_skill":
         return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
     if name == "share_files":
@@ -235,7 +236,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                  "video": bool(comfy.choose_slot("video", 0) or comfy.choose_slot("video", 1))}
     tool_defs = tools.schemas(web, agent_on, can_exec, github=tools.gh_can_push(full_user), owner=is_owner,
                               self_repo=selfupdate.self_repo() if is_owner else "", media=media, project=bool(tctx["project_id"]), repo=repo_on,
-                              servers=bool(term.servers(user["id"])))
+                              servers=True)  # терминал и свои серверы по SSH — у всех и в любом чате (connect по данным из чата)
     if agent_on:
         try:
             tool_defs += await mcp.tool_defs(full_user)
