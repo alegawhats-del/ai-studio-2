@@ -543,7 +543,7 @@ def mark_ai_seen(ws: str):
     db.set_setting("hseen:" + _wskey(ws), str(time.time()))
 
 
-def list_files(ws: str, rel: str = "."):
+def list_files(ws: str, rel: str = ".", limit: int = 400):
     root = os.path.realpath(ws)
     start = safe_path(ws, rel)
     out = []
@@ -558,7 +558,7 @@ def list_files(ws: str, rel: str = "."):
             except OSError:
                 continue
             out.append({"path": os.path.relpath(fp, root), "size": st.st_size, "mtime": st.st_mtime})
-            if len(out) >= 400:
+            if len(out) >= limit:
                 return out
     return out
 

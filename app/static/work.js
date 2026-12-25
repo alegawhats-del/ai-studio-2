@@ -567,6 +567,8 @@
 
   /* ---------------- ФАЙЛЫ И РЕДАКТОР ---------------- */
   const Files = (function () {
+    let sortSel;
+    window.addEventListener("filesort", (e) => { if (sortSel) sortSel.value = e.detail; if (tree && W.files) drawTree(); });
     let tree, ed, cm, head, filter, cur = null, known = {}, mine = {}, aiChanged = new Set(), poll = 0, dirty = false, collapsed = new Set();
     const MODES = { js: "javascript", mjs: "javascript", cjs: "javascript", ts: "javascript", tsx: "javascript", jsx: "javascript", json: { name: "javascript", json: true },
       css: "css", scss: "css", html: "htmlmixed", htm: "htmlmixed", vue: "htmlmixed", xml: "xml", svg: "xml", py: "python", sh: "shell", bash: "shell", md: "markdown",
@@ -577,7 +579,8 @@
       p.innerHTML = "";
       filter = el("input", "field"); filter.placeholder = "Найти файл";
       filter.oninput = drawTree;
-      p.append(tool(filter,
+      sortSel = FileSort.select("field work-sel files-sort");
+      p.append(tool(filter, sortSel,
         btn(icon("plus"), newFile, "icon-btn", "Новый файл"),
         btn(icon("refresh"), () => load(), "icon-btn", "Обновить"),
         btn(icon("download"), () => window.open(`/api/chats/${state.chatId}/files/zip`, "_blank"), "icon-btn", "Скачать всё архивом")));
@@ -619,12 +622,22 @@
       const files = (W.files || []).filter((f) => !q || f.path.toLowerCase().includes(q));
       tree.innerHTML = "";
       if (!files.length) { tree.append(el("div", "fe-empty", q ? "Ничего не нашлось" : "В рабочей папке пока пусто")); return; }
-      const dirs = new Set();
+      // дерево: внутри каждой папки свой порядок, а у папки — время самого свежего (или самого старого) файла в ней и общий размер
+      const mode = FileSort.get(), kids = { "": [] }, dirs = {};
+      const put = (it) => { const up = it.path.split("/").slice(0, -1).join("/"); (kids[up] = kids[up] || []).push(it); };
       for (const f of files) {
         const parts = f.path.split("/");
-        for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+        for (let i = 1; i < parts.length; i++) {
+          const d = parts.slice(0, i).join("/");
+          if (!dirs[d]) { dirs[d] = { dir: true, path: d, mtime: f.mtime, size: 0 }; put(dirs[d]); }
+          dirs[d].mtime = Math[mode === "old" ? "min" : "max"](dirs[d].mtime, f.mtime);
+          dirs[d].size += f.size;
+        }
+        put(f);
       }
-      const items = [...[...dirs].map((d) => ({ dir: true, path: d })), ...files].sort((a, b) => a.path.localeCompare(b.path));
+      const items = [], cmp = FileSort.cmp(mode);
+      const walk = (p) => { for (const it of (kids[p] || []).sort(cmp)) { items.push(it); if (it.dir) walk(it.path); } };
+      walk("");
       for (const it of items) {
         const parts = it.path.split("/");
         const parent = parts.slice(0, -1).join("/");

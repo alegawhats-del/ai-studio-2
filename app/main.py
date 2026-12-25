@@ -890,7 +890,10 @@ async def get_file(fid: str, download: int = 0, u=Depends(current_user)):
 
 @app.get("/api/chats/{chat_id}/files")
 async def ws_files(chat_id: int, u=Depends(current_user)):
-    return tools.list_files(tools.chat_ws(_own_chat(chat_id, u)))
+    # для панели: просматриваем всю папку и отдаём самые новые, иначе в большом проекте свежие файлы не попадали в список
+    files = tools.list_files(tools.chat_ws(_own_chat(chat_id, u)), limit=20000)
+    files.sort(key=lambda f: (-f["mtime"], f["path"]))
+    return files[:2000]
 
 
 def _ws_path(chat_id: int, u, path: str):

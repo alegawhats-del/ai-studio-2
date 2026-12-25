@@ -263,22 +263,36 @@ function splitThink(content) {
   const m = (content || "").match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
   return m ? { think: m[1], text: content.slice(m[0].length) } : { think: "", text: content || "" };
 }
+/* блоки готового текста (промт, письмо, пост): читаются как текст, копируются одной кнопкой */
+const TEXT_BLOCKS = { prompt: "Промт", "промт": "Промт", "промпт": "Промт", text: "Текст", txt: "Текст", plaintext: "Текст", plain: "Текст", "текст": "Текст",
+  email: "Письмо", mail: "Письмо", "письмо": "Письмо", message: "Сообщение", "сообщение": "Сообщение", post: "Пост", "пост": "Пост" };
+function copyBtn(getText) {
+  const b = el("button", "copy-btn");
+  b.type = "button";
+  b.innerHTML = icon("copy") + "<span>Копировать</span>";
+  b.onclick = () => { copyText(getText()); b.classList.add("ok"); b.lastChild.textContent = "Скопировано"; setTimeout(() => { b.classList.remove("ok"); b.lastChild.textContent = "Копировать"; }, 1400); };
+  return b;
+}
 function renderMarkdown(target, text) {
   target.innerHTML = DOMPurify.sanitize(marked.parse(text || ""));
   $$("pre", target).forEach((pre) => {
     const code = $("code", pre);
-    const lang = ((code && code.className.match(/language-([\w+#-]+)/)) || [])[1] || "";
-    if (code) { try { hljs.highlightElement(code); } catch (_) {} }
-    const box = el("div", "code");
+    const lang = ((code && code.className.match(/language-([^\s]+)/)) || [])[1] || "";
+    const plain = TEXT_BLOCKS[lang.toLowerCase()];
+    if (code && !plain) { try { hljs.highlightElement(code); } catch (_) {} }
+    const box = el("div", "code" + (plain ? " copy-text" : ""));
     const head = el("div", "code-head");
-    head.appendChild(el("span", "", lang || "код"));
-    const b = el("button");
-    b.type = "button";
-    b.innerHTML = icon("copy") + "<span>Копировать</span>";
-    b.onclick = () => { copyText(code ? code.innerText : pre.innerText); b.lastChild.textContent = "Скопировано"; setTimeout(() => (b.lastChild.textContent = "Копировать"), 1400); };
-    head.appendChild(b);
+    head.appendChild(el("span", "", plain || lang || "код"));
+    head.appendChild(copyBtn(() => (code || pre).textContent.replace(/\n$/, "")));
     pre.replaceWith(box);
     box.append(head, pre);
+  });
+  // модель всё же оформила текст цитатой — кнопка копирования есть и там
+  $$("blockquote", target).forEach((q) => {
+    const t = q.innerText.trim();
+    if (t.length < 60 || q.parentElement.closest("blockquote") || $(".code", q)) return;
+    q.classList.add("q-copy");
+    q.appendChild(copyBtn(() => t));
   });
   $$("table", target).forEach((t) => { const w = el("div", "table-wrap"); t.replaceWith(w); w.appendChild(t); });
   $$("a", target).forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
@@ -521,7 +535,7 @@ function openDoc(text, m) {
   $("#docTitle").value = guessTitle(text);
   const body = $("#docBody");
   renderMarkdown(body, text.replace(/^#{1,3}\s+.+\n+/, (h) => (guessTitle(text) === h.replace(/^#+\s+/, "").replace(/[*_`]/g, "").trim() ? "" : h)));
-  $$(".code-head button", body).forEach((b) => b.remove());
+  $$(".copy-btn", body).forEach((b) => b.remove());
   hideCmt();
   $("#doc").hidden = false;
   document.body.classList.add("doc-open");
@@ -2815,6 +2829,33 @@ $("#tasksBtn").onclick = openTasks;
 $("#filesBtn").onclick = () => ($("#files").classList.contains("open") ? closeFiles() : openFiles());
 $("#filesClose").onclick = closeFiles;
 $("#filesBack").onclick = loadFiles;
+/* сортировка файлов: общая для панели «Файлы» и редактора, запоминается в браузере */
+const FILE_SORTS = [["new", "Сначала новые"], ["old", "Сначала старые"], ["name", "По имени"], ["big", "Сначала большие"]];
+const FileSort = {
+  get() { let v; try { v = localStorage.getItem("ap_files_sort"); } catch (_) {} return FILE_SORTS.some(([k]) => k === v) ? v : "new"; },
+  set(v) { try { localStorage.setItem("ap_files_sort", v); } catch (_) {} this.v = v; window.dispatchEvent(new CustomEvent("filesort", { detail: v })); },
+  cmp(v) {
+    const name = (a, b) => a.path.localeCompare(b.path, "ru", { numeric: true });
+    return { new: (a, b) => b.mtime - a.mtime || name(a, b), old: (a, b) => a.mtime - b.mtime || name(a, b), name, big: (a, b) => b.size - a.size || name(a, b) }[v || this.get()];
+  },
+  select(cls) {
+    const s = el("select", cls || "field files-sort");
+    s.title = "Порядок файлов"; s.setAttribute("aria-label", "Порядок файлов");
+    for (const [k, t] of FILE_SORTS) s.append(new Option(t, k));
+    s.value = this.get();
+    s.onchange = () => this.set(s.value);
+    return s;
+  },
+};
+function fmtWhen(ts) {
+  const d = new Date(ts * 1000), n = new Date(), hm = d.toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === n.toDateString()) return hm;
+  const y = new Date(n); y.setDate(n.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "вчера " + hm;
+  return d.toLocaleDateString("ru", d.getFullYear() === n.getFullYear() ? { day: "numeric", month: "short" } : { day: "2-digit", month: "2-digit", year: "2-digit" });
+}
+let lastFiles = [];
+window.addEventListener("filesort", () => { if ($("#filesBack").hidden && $("#files").classList.contains("open")) renderFileList(lastFiles); });
 async function loadFiles() {
   $("#filesBack").hidden = true;
   $("#fileDownload").hidden = true;
@@ -2848,13 +2889,17 @@ function renderFileList(files) {
     body.appendChild(el("div", "files-empty", "Здесь появятся файлы, которые ты приложишь в текстовом режиме, и всё, что создаст агент: скрипты, документы, репозитории."));
     return;
   }
-  for (const f of files) {
+  lastFiles = files;
+  if (files.length > 1) body.appendChild(FileSort.select());
+  for (const f of [...files].sort(FileSort.cmp())) {
     const row = el("div", "file-row");
     row.innerHTML = icon(/\.(png|jpe?g|webp|gif)$/i.test(f.path) ? "image" : "file");
     const n = el("span", "n");
     n.textContent = "‎" + f.path;
     n.title = f.path;
-    row.append(n, el("span", "s", fmtSize(f.size)));
+    const when = el("span", "s w", fmtWhen(f.mtime));
+    when.title = "Изменён " + new Date(f.mtime * 1000).toLocaleString("ru");
+    row.append(n, when, el("span", "s", fmtSize(f.size)));
     const dl = el("a", "icon-btn");
     dl.href = rawUrl(f.path, true); dl.title = "Скачать"; dl.innerHTML = icon("download");
     dl.onclick = (e) => e.stopPropagation();
