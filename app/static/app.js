@@ -685,7 +685,7 @@ function setQueue(items, busy) {
     const now = el("button", "btn btn-sm q-now");
     now.type = "button";
     now.innerHTML = icon("up") + "Сейчас";
-    now.title = q.mode === "text" && !q.files ? "Передать прямо в текущий ответ: модель учтёт на следующем шаге" : "Прервать текущий ответ и отправить это первым";
+    now.title = q.mode === "text" && !q.files ? "Отправить прямо в текущий ответ: модель прервётся и сразу учтёт" : "Прервать текущий ответ и отправить это первым";
     now.onclick = async () => {
       now.disabled = true;
       if (!(await sendQueuedNow(state.chatId, i))) now.disabled = false;
@@ -695,14 +695,37 @@ function setQueue(items, busy) {
   });
 }
 
+// сообщение видно в чате сразу, ещё до того как модель на него отреагирует; настоящая заметка из потока его заменит
+function showPendingNote(chatId, text) {
+  const wrap = state.liveId && state.chatId === chatId && $(`.msg.assistant[data-id="${state.liveId}"]`);
+  if (!wrap) return toast("Отправлено модели");
+  const got = (wrap._msg && wrap._msg.parts || []).some((p) => p.type === "user_note" && Date.now() / 1000 - (p.t || 0) < 5 && (p.text || "").startsWith(text));
+  if (got) return;
+  const n = el("div", "part user-note pending");
+  n.append(el("div", "un-label", "Отправлено. Если модель сейчас пишет файл или выполняет команду, ответит сразу после"), el("div", "un-text", text));
+  wrap.insertBefore(n, $(":scope > .live-status", wrap));
+  scrollBottom(true);
+}
+// дождаться, пока сервер возьмёт сообщение из очереди, и сразу открыть новый ответ
+async function openWhenTaken(chatId, was) {
+  for (let k = 0; k < 60 && state.chatId === chatId; k++) {
+    try {
+      const r = await api(`/api/chats/${chatId}/queue`);
+      if (r.queue.length < was && !state.busy) break;
+    } catch (_) {}
+    await new Promise((ok) => setTimeout(ok, 250));
+  }
+  if (state.chatId === chatId) openChat(chatId);
+}
+
 // отправить сообщение из очереди сразу: текст уходит прямо в идущий ответ, с файлами — прерывает его и идёт первым
 async function sendQueuedNow(chatId, i) {
+  const text = (state.queue[i] || {}).content || "";
   try {
     const r = await api(`/api/chats/${chatId}/queue/${i}/now`, { method: "POST" });
     setQueue(r.queue);
-    if (r.how === "injected") toast("Передал модели вне очереди: учтёт на следующем шаге");
-    else if (r.how === "restarted") { toast("Остановил текущий ответ, отправляю это"); setTimeout(() => openChat(chatId), 1500); }
-    else setTimeout(() => openChat(chatId), 700);
+    if (r.how === "injected") showPendingNote(chatId, text);
+    else { if (r.how === "restarted") toast("Останавливаю текущий ответ, отправляю это"); openWhenTaken(chatId, r.queue.length); }
     return true;
   } catch (e) { toast(e.message, true); return false; }
 }
@@ -1410,7 +1433,7 @@ function fillAssistant(wrap, m, live = false) {
   wrap._msg = m;
   const body = $(".body", wrap);
   body.innerHTML = "";
-  $$(":scope > .actions", wrap).forEach((n) => n.remove());
+  $$(":scope > .actions, :scope > .user-note.pending", wrap).forEach((n) => n.remove());
   if (m.mode === "text") {
     const parts = m.parts && m.parts.length ? m.parts : legacyParts(m);
     m._shared = !live && m.status !== "running" && m.status !== "awaiting";
@@ -1832,6 +1855,7 @@ async function consumeStream(resp, ctx = {}) {
     scrollBottom();
   };
   const setPart = (i, p) => {
+    if (p.type === "user_note") { const w = $(":scope > .user-note.pending", wrap); if (w) w.remove(); }
     msg.parts[i] = p;
     const live = p.type !== "tool" && i === msg.parts.length - 1;
     const node = renderPart(p, i, msg, live);
@@ -2599,7 +2623,7 @@ async function send(now = false) {
       state.attachments = []; renderAttachments(); updateSendBtn();
       state.repoDirty = false; state.pendingRepo = "";
       setQueue(r.queue);
-      if (r.started) setTimeout(() => { if (state.chatId === chatId) openChat(chatId); }, 700);
+      if (r.started) openWhenTaken(chatId, r.queue.length);
       else if (now && r.queue.length) await sendQueuedNow(chatId, r.queue.length - 1);
       else toast(r.queue.length > 1 ? `В очереди: ${r.queue.length}` : "Поставлено в очередь, модель возьмёт после текущего ответа");
     } catch (e) { toast(e.message, true); }

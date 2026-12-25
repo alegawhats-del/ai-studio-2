@@ -1128,6 +1128,8 @@ async def stream_chat(messages, tool_defs=None, think: str = "", role_name: str 
                             yield kind, piece
                     for tc in d.get("tool_calls") or []:
                         i = tc.get("index", 0)
+                        if not calls:
+                            yield "tool_start", (tc.get("function") or {}).get("name") or ""  # модель начала писать вызов инструмента
                         cur = calls.setdefault(i, {"id": "", "name": "", "arguments": ""})
                         if tc.get("id"):
                             cur["id"] = tc["id"]

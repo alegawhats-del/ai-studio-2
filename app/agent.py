@@ -127,7 +127,67 @@ def inject(amid: int, text: str) -> bool:
     if amid not in _active or _cancel.get(amid) is None or _cancel[amid].is_set():
         return False
     _inject.setdefault(amid, []).append(text)
+    wake = _wake.get(amid)
+    if wake:
+        wake()
     return True
+
+
+_wake: dict[int, object] = {}  # ответ -> как прервать текущую генерацию, когда пользователь дописал сообщение
+
+
+async def _until_note(stream, amid: int):
+    """Поток модели, который обрывается сразу, как только пользователь отправил сообщение в идущий ответ: ('note', None).
+    Начатый вызов инструмента не рвём: иначе пропал бы наполовину записанный файл."""
+    q: asyncio.Queue = asyncio.Queue()
+
+    async def pump():
+        try:
+            async for item in stream:
+                q.put_nowait(item)
+            q.put_nowait(("_end", None))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            q.put_nowait(("_error", e))
+        finally:
+            await stream.aclose()  # закрываем соединение: сервер модели сразу освобождает место
+
+    def wake():
+        q.put_nowait(("note", None))
+
+    if _inject.get(amid):
+        wake()
+    _wake[amid] = wake
+    task = asyncio.create_task(pump())
+    writing = False
+    try:
+        while True:
+            kind, data = await q.get()
+            if kind == "_end":
+                return
+            if kind == "_error":
+                raise data
+            if kind == "tool_start":
+                writing = True
+                continue
+            if kind == "note" and writing:
+                continue
+            if kind == "note":
+                task.cancel()
+                yield kind, data
+                return
+            yield kind, data
+    finally:
+        if _wake.get(amid) is wake:
+            _wake.pop(amid, None)
+        task.cancel()
+
+
+def _note_msg(text: str, cut: bool = False) -> dict:
+    return {"role": "user", "content": ("Пользователь написал, пока ты отвечал, и твой ответ прервался на этом месте. Сначала отреагируй на его сообщение, "
+                                        "потом продолжай задачу с учётом него. Уже написанное не повторяй:\n" if cut else
+                                        "Пользователь дописал, пока ты работал (учти это, продолжая задачу):\n") + text}
 
 
 def _analysis_msg(text: str, kind: str = "") -> dict:
@@ -415,19 +475,40 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                               "label": "План архитектора" if need_plan else ""})
                 yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                 analysis = ""
+                early = []  # сообщения, пришедшие во время разбора: разбор начинаем заново уже с ними
                 arch_base = base if loop_role == "architect" else llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, "architect")
                 ask = llm.ARCHITECT_PLAN if need_plan else llm.DEEP_ANALYZE
-                async for kind, data in llm.stream_chat(arch_base + [{"role": "user", "content": ask}], None, "deep" if think == "deep" else "",
-                                                        "architect", wrap=False):
-                    if stop.is_set():
-                        job["stopped"] = True
-                        break
-                    if kind in ("reasoning", "delta"):
-                        if kind == "delta":
-                            analysis += data
-                        parts[-1]["text"] += data
-                        yield {"type": "delta", "index": len(parts) - 1, "text": data}
-                    if time.time() - last_save > 2.5:
+                again = True
+                while again:
+                    again = False
+                    async for kind, data in _until_note(llm.stream_chat(arch_base + early + [{"role": "user", "content": ask}], None,
+                                                                        "deep" if think == "deep" else "", "architect", wrap=False), amid):
+                        if stop.is_set():
+                            job["stopped"] = True
+                            break
+                        if kind == "note":
+                            again = True
+                            break
+                        if kind in ("reasoning", "delta"):
+                            if kind == "delta":
+                                analysis += data
+                            parts[-1]["text"] += data
+                            yield {"type": "delta", "index": len(parts) - 1, "text": data}
+                        if time.time() - last_save > 2.5:
+                            save()
+                    if again:
+                        ev = close_reasoning()
+                        if ev:
+                            yield ev
+                        for note in _inject.pop(amid, None) or []:
+                            early.append(_note_msg(note))
+                            trace.append(_note_msg(note))
+                            parts.append({"type": "user_note", "text": note, "t": time.time()})
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        analysis = ""
+                        parts.append({"type": "reasoning", "text": "", "t0": time.time(), "deep": True, "role": "architect",
+                                      "label": "План архитектора" if need_plan else ""})
+                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                         save()
                 ev = close_reasoning()
                 if ev:
@@ -455,6 +536,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
         last_sig, repeats = "", 0
         _step = 0
         toolcall_retries = 0
+        cut = False  # прошлую генерацию прервало сообщение пользователя
         while True:  # внешний круг: Архитектор может вернуть работу Агенту на доработку
 
             while _step < MAX_STEPS:
@@ -465,8 +547,9 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 for note in _inject.pop(amid, None) or []:
                     parts.append({"type": "user_note", "text": note, "t": time.time()})
                     yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
-                    trace.append({"role": "user", "content": "Пользователь дописал, пока ты работал (учти это, продолжая задачу):\n" + note})
+                    trace.append(_note_msg(note, cut))
                     save()
+                cut = False
                 step_text = ""
                 calls = []
                 u = job.get("usage") or {}
@@ -503,11 +586,15 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     gate.cancel(held)
                     job["stopped"] = True
                     break
+                if _inject.get(amid):  # дописал, пока ждали места: сначала покажем и учтём это
+                    gate.release(held)
+                    _step -= 1
+                    continue
                 # пока модель не выдала первый токен, показываем, что она делает: длинный чат читается заметно долго
                 yield {"type": "status", "text": "Читает контекст" if not trace else "Изучает результат и решает, что дальше"}
                 try:
-                    stream = llm.stream_chat(base + trace, tool_defs or None, think, loop_role,
-                                             extra=llm.ANTI_LOOP if toolcall_retries else ({"max_tokens": 3000} if steps_mode else None))
+                    stream = _until_note(llm.stream_chat(base + trace, tool_defs or None, think, loop_role,
+                                                         extra=llm.ANTI_LOOP if toolcall_retries else ({"max_tokens": 3000} if steps_mode else None)), amid)
                     first = await stream.__anext__()
                 except StopAsyncIteration:
                     first = None
@@ -571,6 +658,9 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     if stop.is_set():
                         job["stopped"] = True
                         break
+                    if kind == "note":
+                        cut = True
+                        break
                     if kind == "reasoning":
                         if not parts or parts[-1]["type"] != "reasoning" or parts[-1].get("ms"):
                             parts.append({"type": "reasoning", "text": "", "t0": time.time()})
@@ -594,12 +684,20 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         yield {"type": "usage", "usage": job["usage"]}
                     if time.time() - last_save > 2.5:
                         save()
+                await stream.aclose()
                 gate.release(held)
                 ev = close_reasoning()
                 if ev:
                     yield ev
                 if job.get("stopped"):
                     break
+                if cut:
+                    # пользователь дописал: сразу начинаем следующий шаг уже с его сообщением
+                    if step_text.strip():
+                        trace.append({"role": "assistant", "content": step_text})
+                    _step -= 1
+                    save()
+                    continue
 
                 # запасной разбор: модель написала вызов текстом
                 if not calls and tool_defs and "<tool_call>" in step_text:
@@ -762,7 +860,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             yield {"type": "status", "text": "Архитектор проверяет работу"}
             held = f"{amid}:review"
             held_gate = sched.gate("architect")
-            verdict, review = "", ""
+            verdict, review, last_text = "", "", ""
             try:
                 await held_gate.acquire(user["id"], held)
                 parts.append({"type": "reasoning", "text": "", "t0": time.time(), "deep": True, "role": "architect", "label": "Проверка архитектора"})
@@ -777,9 +875,11 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                      + "\n\nИтоговый ответ Агента пользователю:\n" + last_text[-6000:]
                      + "\n\n" + llm.ARCHITECT_REVIEW},
                 ]
-                async for kind, data in llm.stream_chat(ask, None, "", "architect", wrap=False):
+                async for kind, data in _until_note(llm.stream_chat(ask, None, "", "architect", wrap=False), amid):
                     if stop.is_set():
                         job["stopped"] = True
+                        break
+                    if kind == "note":
                         break
                     if kind in ("reasoning", "delta"):
                         if kind == "delta":
@@ -797,6 +897,13 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 held_gate.release(held)
                 held = None
                 held_gate = gate
+            if _inject.get(amid) and not job.get("stopped"):
+                # дописал во время проверки: Агент сначала учитывает сообщение, проверка пройдёт после
+                if last_text.strip():
+                    trace.append({"role": "assistant", "content": last_text})
+                _step = max(0, _step - MAX_STEPS // 4)
+                save()
+                continue
             job["review_round"] = job.get("review_round", 0) + 1
             m = REVIEW_RE.search(review)
             verdict = (m.group(1).upper() if m else "")
