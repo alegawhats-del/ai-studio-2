@@ -10,13 +10,14 @@ import uuid
 import logging
 import os
 
-from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, sched, selfupdate, term, tools
+from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, plan as planner, sched, selfupdate, term, tools
 
 log = logging.getLogger("uvicorn.error")
 
 MAX_STEPS = int(os.environ.get("AGENT_MAX_STEPS", "200"))
 REPEAT_LIMIT = 3  # столько одинаковых вызовов подряд считаем зацикливанием
 PLAN_NUDGE_EVERY = 6
+COMPASS_EVERY = 20  # раз в столько действий возвращаем в контекст цель и план, даже если план обновляется
 REVIEW_ROUNDS = int(os.environ.get("ARCHITECT_REVIEW_ROUNDS", "1"))  # сколько раз Архитектор может вернуть работу на доработку (0 — не проверять)
 MUTATING = {"write_file", "delete_file", "run_command", "github_push", "server_command"}
 REVIEW_RE = re.compile(r"[*_#\s]*ВЕРДИКТ[\s*_:：\-—]*(ГОТОВО|ГОТОВ|ДОРАБОТКА|ДОРАБОТАТЬ)[*_]*", re.I)
@@ -193,7 +194,7 @@ def _note_msg(text: str, cut: bool = False) -> dict:
 def _analysis_msg(text: str, kind: str = "") -> dict:
     if kind == "plan":
         return {"role": "user", "content": "[План Архитектора — сильной модели, которая проверит твою работу. Выполни его инструментами по шагам. "
-                                           "Если задача простая, просто ответь пользователю. Пользователь этот план не писал.]\n" + text}
+                                           "Если задача простая, просто ответь пользователю. Если в плане есть раздел «Вопрос» — задай его пользователю и остановись. Пользователь этот план не писал.]\n" + text}
     return _analysis_msg_old(text)
 
 
@@ -231,7 +232,7 @@ def _args_public(name, args, ws=None):
                 pass
         return out
     if name == "update_plan":
-        return {"items": tools.clean_plan(args.get("items"))}
+        return {"items": tools.clean_plan(args.get("items")), **{k: str(args[k])[:60] for k in ("step", "status") if args.get(k)}}
     if name == "write_notes":
         return {"mode": args.get("mode") or "append", "content": (args.get("content") or "")[:600]}
     if name == "user_rules":
@@ -251,6 +252,8 @@ def _args_public(name, args, ws=None):
         return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
     if name == "share_files":
         return {"paths": str(args.get("paths") or ".")[:600], "archive": str(args.get("archive") or "")[:120], "secrets": bool(args.get("secrets"))}
+    if name == "read_chat":
+        return {"chat_id": str(args.get("chat_id") or "")[:12], "query": str(args.get("query") or "")[:200]}
     if name == "search_code":
         return {"query": str(args.get("query") or "")[:300], "mode": args.get("mode") or "auto"}
     if mcp.is_mcp(name):
@@ -516,6 +519,19 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     job["analysis"] = analysis.strip()[:8000]
                     job["analysis_kind"] = "plan" if need_plan else ""
                     base.append(_analysis_msg(job["analysis"], job["analysis_kind"]))
+                    cont, steps = planner.parse(analysis) if need_plan else (False, [])
+                    if steps:
+                        # шаги плана студия записывает сама: слабая модель может забыть это сделать
+                        old, _ = tools.get_plan_notes(tctx)
+                        merged = planner.merge(old, steps, cont)
+                        tools.set_plan(tctx, merged)
+                        job["plan_steps"] = steps
+                        parts.append({"type": "tool", "id": "plan_" + uuid.uuid4().hex[:12], "name": "update_plan", "status": "done",
+                                      "args": {"items": merged}, "meta": {"plan": merged, "auto": True}})
+                        yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                        trace.append({"role": "user", "content": "[Студия] Шаги уже записаны в план, создавать его заново не нужно:\n" + planner.lines(merged)
+                                      + "\nСейчас выполняй только шаги этой задачи: " + ", ".join(str(n) for n, _t in planner.open_steps(merged, steps))
+                                      + ". Перед шагом отмечай update_plan(step, status=doing), после проверки — done."})
                 job["analysis_done"] = True
                 save()
             except Exception as e:  # noqa: BLE001
@@ -530,7 +546,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
         except Exception:  # noqa: BLE001
             pass
         calls = []
-        since_plan = 0
+        since_plan = since_compass = 0
+        goal_text = (db.get_message(job["user_mid"]) or {}).get("content") or ""
         last_sig, repeats = "", 0
         _step = 0
         toolcall_retries = 0
@@ -562,6 +579,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                             um = db.get_message(job["user_mid"]) or {}
                             if await llm.checkpoint_trace(chat_id, trace, um.get("content") or "", ctx):
                                 job["compacted"] = True
+                                if agent_on and not steps_mode:
+                                    trace.append({"role": "user", "content": planner.compass(tctx, job, goal_text)})  # после сжатия нить не теряется
                                 job["usage"] = {"prompt": llm.estimate_messages(base + trace) + tools_cost, "completion": 0, "ctx": ctx}
                                 save()
                                 yield {"type": "compact", "journal": True}
@@ -742,6 +761,17 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                             trace.append({"role": "user", "content": "[Автопроверка студии] В изменённых файлах найдены ошибки. Исправь их, "
                                                                      "затем коротко скажи пользователю, что было не так.\n\n" + report})
                             continue
+                    # закончил, а шаги плана не закрыты: доделать, отметить или честно сказать, почему нельзя
+                    touched = job.get("plan_steps") or any(p["type"] == "tool" and p["name"] == "update_plan" and p.get("status") == "done" for p in parts)
+                    if (agent_on and not steps_mode and touched and job.get("plan_round", 0) < 2 and not planner.waits_user(step_text)
+                            and not any(p["type"] == "tool" and p.get("status") == "denied" for p in parts)):
+                        todo = planner.open_steps(tools.get_plan_notes(tctx)[0], job.get("plan_steps"))
+                        if todo:
+                            job["plan_round"] = job.get("plan_round", 0) + 1
+                            trace.append({"role": "assistant", "content": step_text or ""})
+                            trace.append({"role": "user", "content": planner.nudge(todo)})
+                            yield {"type": "status", "text": f"В плане не закрыто шагов: {len(todo)}, продолжаю"}
+                            continue
                     # обещал файл — файл должен быть в чате
                     if not any(p["type"] == "tool" and p["name"] == "share_files" and p.get("status") == "done" for p in parts):
                         try:
@@ -831,11 +861,12 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     save()
                 if paused:
                     return
-                if since_plan >= PLAN_NUDGE_EVERY:
-                    plan, _ = tools.get_plan_notes(tctx)
+                since_compass += len(calls)
+                if since_plan >= PLAN_NUDGE_EVERY or (since_compass >= COMPASS_EVERY and agent_on and not steps_mode):
                     nudge = []
-                    if any(x["status"] in ("todo", "doing") for x in plan):
-                        nudge.append("Обнови план через update_plan: отметь выполненные шаги и текущий шаг, затем продолжай.")
+                    if any(x["status"] in planner.OPEN for x in tools.get_plan_notes(tctx)[0]):
+                        nudge.append(planner.compass(tctx, job, goal_text))
+                        since_compass = 0
                     if tctx["project_id"]:
                         # длинная работа размывает фокус: напоминаем цель и границы проекта
                         p = db.get_project(tctx["project_id"]) or {}
@@ -844,8 +875,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                                      + (f" (репозиторий {p['repo']})" if p.get("repo") else "")
                                      + ". Работай только в его папке и над текущей задачей: «" + (um.get("content") or "")[:300] + "».")
                     if nudge:
-                        trace.append({"role": "user", "content": "[Напоминание системы] " + " ".join(nudge)})
-                    since_plan = 0
+                        trace.append({"role": "user", "content": "[Напоминание системы] " + "\n".join(nudge)})
+                    since_plan = since_compass = 0
             if _step >= MAX_STEPS and calls and not job.get("stopped"):
                 job["limit"] = True
                 parts.append({"type": "text", "text": f"Сделал {MAX_STEPS} шагов подряд и остановился, чтобы ты проверил ход работы."})
@@ -871,6 +902,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     {"role": "user", "content": "Задача пользователя:\n" + (um.get("content") or "")[:6000]
                      + "\n\nТвой план:\n" + job["analysis"][:8000]
                      + "\n\nДействия Агента: " + (llm.actions_digest(parts, 80) or "нет")
+                     + "\n\nПлан с отметками: " + (planner.lines(tools.get_plan_notes(tctx)[0]) or "нет")
                      + "\n\nИтоговый ответ Агента пользователю:\n" + last_text[-6000:]
                      + "\n\n" + llm.ARCHITECT_REVIEW},
                 ]

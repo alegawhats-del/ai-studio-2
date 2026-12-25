@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from . import db, tools
+from . import db, plan as planner, tools
 
 LLM_URL = os.environ.get("LLM_URL", "http://127.0.0.1:8081").rstrip("/")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen")
@@ -694,10 +694,7 @@ def shrink_trace(trace: list, keep_last: int = 2, limit: int = 700) -> bool:
     return changed
 
 
-PLAN_MARK = {"todo": "[ ]", "doing": "[в работе]", "done": "[x]", "skipped": "[пропущен]"}
-
-
-def work_block(chat_id: int, user: dict | None = None) -> str:
+def work_block(chat_id: int, user: dict | None = None, method: bool = True) -> str:
     """Проект, репозиторий, план и заметки для системного промта."""
     chat = db.q1("SELECT project_id,repo FROM chats WHERE id=?", (chat_id,)) or {}
     lines = []
@@ -742,12 +739,8 @@ def work_block(chat_id: int, user: dict | None = None) -> str:
         plan, notes = db.chat_plan_notes(chat_id)
         if (db.q1("SELECT always_allow FROM chats WHERE id=?", (chat_id,)) or {}).get("always_allow"):
             lines.append("Пользователь разрешил в этом чате создавать, менять и удалять файлы и запускать команды без подтверждения, только в рабочей папке чата.")
-    lines.append(
-        "Работа по плану: если задача требует нескольких шагов, сначала составь план через update_plan (шаги простыми словами, у всех status todo). "
-        "Выполняй шаги по порядку: перед шагом ставь ему doing, после — done и вызывай update_plan с полным списком. "
-        "Прежде чем отмечать шаг кода выполненным, проверь результат: прочитай файл или запусти программу, если можешь. "
-        "Важные решения, устройство программы и что осталось сделать записывай через write_notes."
-    )
+    if method:
+        lines.append(planner.METHOD)
     return "\n\n".join(lines)
 
 
@@ -787,7 +780,11 @@ def work_state(chat_id: int, ws_files: list) -> str:
         except Exception:  # noqa: BLE001
             pass
     if plan:
-        lines.append("Текущий план:\n" + "\n".join(f"{i + 1}. {PLAN_MARK.get(x['status'], '[ ]')} {x['text']}" for i, x in enumerate(plan)))
+        lines.append("Текущий план:\n" + planner.lines(plan))
+        if any(x["status"] in planner.OPEN for x in plan):
+            card = planner.last_card(chat_id)
+            if card:
+                lines.append("Карточка незаконченной задачи (что решили раньше; если пользователь просит другое, она не мешает):\n" + card)
     if notes.strip():
         lines.append("Заметки:\n" + notes.strip()[-8000:])
     return "\n".join(lines)
@@ -990,7 +987,7 @@ def build_messages(chat_id: int, user: dict, current_mid: int, opts: dict, can_e
     msgs = _history(chat_id, current_mid)[-HISTORY_LIMIT:]
     summary, _ = db.chat_summary(chat_id)
     ws_files = tools.list_files(ws) if agent or repo_on else []
-    work = work_block(chat_id, user) if agent or repo_on else ""
+    work = work_block(chat_id, user, method=opts.get("think") != "steps") if agent or repo_on else ""
     if opts.get("think") == "deep":
         work = (work + "\n\n" if work else "") + THINK_DEEP
     out = [{"role": "system", "content": system_prompt(user, web, agent, can_exec, ws_files, opts.get("style", ""), summary, work, role_name, repo=repo_on)}]
@@ -1001,6 +998,8 @@ def build_messages(chat_id: int, user: dict, current_mid: int, opts: dict, can_e
             content = _user_content(m, user["id"], m["id"] == current_mid, ws)
             if m["id"] == current_mid:
                 state = work_state(chat_id, ws_files) if agent or repo_on else "Время UTC " + datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M") + "."
+                other = tools.other_chats(user, chat_id, m["content"] or "", m["id"])
+                state += "\n" + other if other else ""
                 content = _append_text(content, "\n\n[Служебная справка, не от пользователя: " + state + "]")
             out.append({"role": "user", "content": content})
         elif m["role"] == "assistant":
@@ -1027,16 +1026,7 @@ DEEP_ANALYZE = (
 )
 
 
-ARCHITECT_PLAN = (
-    "[Задание Архитектору] Пока не отвечай пользователю и не вызывай инструменты. Составь рабочий план для Агента — модели-исполнителя, "
-    "которая выполнит его инструментами в рабочей папке. Агент слабее тебя: план должен быть однозначным.\n"
-    "1) Цель одним-двумя предложениями и скрытые требования.\n"
-    "2) Что сначала изучить (какие файлы прочитать, что проверить).\n"
-    "3) Шаги по порядку: что именно сделать, в каких файлах, какими командами проверить. Решения по архитектуре принимай ты, не оставляй их Агенту.\n"
-    "4) Критерии готовности: как проверить, что сделано правильно.\n"
-    "5) Ловушки: где легко ошибиться, чего не трогать.\n"
-    "Если задача простая (вопрос, короткий текст) — напиши одну строку: «Простая задача: ответить напрямую». Пиши сжато, списками."
-)
+ARCHITECT_PLAN = planner.ARCHITECT_PLAN
 
 ARCHITECT_REVIEW = (
     "[Задание Архитектору: проверка работы Агента] Ниже твой план, список действий Агента и его итоговый ответ пользователю. "

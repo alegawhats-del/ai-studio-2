@@ -1546,6 +1546,7 @@ function stepLabel(p) {
   if (p.status === "error" && /прервано/.test(p.error || "")) return "Прервано перезапуском студии: " + b(a.command || a.path || a.query || a.url || a.repo || p.name);
   switch (p.name) {
     case "remember": return (run ? "Запоминаю: " : a.scope === "shared" ? "Запомнил для всей команды: " : a.scope === "project" ? "Запомнил в память проекта: " : "Запомнил: ") + b(a.text);
+    case "read_chat": return (run ? "Читаю чат: " : "Прочитал чат: ") + b((p.meta && p.meta.title) || "#" + (a.chat_id || ""));
     case "search_chats": return (run ? "Ищу в прошлых чатах: " : "Поискал в прошлых чатах: ") + b(a.query || "");
     case "search_code": return (run ? "Ищу в коде: " : "Поискал в коде: ") + b(a.query || "");
     case "web_search": return (run ? "Ищу в интернете: " : "Искал: ") + b(a.query);
