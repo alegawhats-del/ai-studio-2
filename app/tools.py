@@ -1339,6 +1339,51 @@ NEEDS_APPROVAL = {"write_file", "delete_file", "run_command", "github_push", "se
 ALWAYS_OK = {"write_file", "delete_file", "run_command"}  # что можно разрешить «всегда» внутри папки проекта
 
 
+def _terminal_target(ctx: dict | None, args: dict | None) -> str:
+    """Куда пойдёт команда терминала: local, root, srv:ID или '' (не разобрали)."""
+    from . import term
+    uid = (ctx or {}).get("user_id")
+    u = db.q1("SELECT id,is_admin,can_exec FROM users WHERE id=?", (uid,)) if uid else None
+    if not u:
+        return ""
+    try:
+        return term.resolve_target(dict(u), u["id"] == db.owner_id(), str((args or {}).get("target") or ""))
+    except (PermissionError, ValueError):
+        return ""
+
+
+def approval_scope(name: str, ctx: dict | None, args: dict | None) -> dict:
+    """На что распространяется «Всегда разрешать»: {"kind": folder|server|"", "title", "id"}. Пустой kind — только разово."""
+    if name in ALWAYS_OK:
+        return {"kind": "folder"}
+    if name != "terminal":
+        return {"kind": ""}
+    tgt = _terminal_target(ctx, args)
+    if tgt == "local":
+        return {"kind": "folder"}
+    if tgt == "root":
+        return {"kind": "", "title": "Сервер студии", "root": True}  # на машине студии постоянный доступ включают в Админке, не кнопкой
+    if tgt:
+        from . import term
+        srv = term.server((ctx or {}).get("user_id"), sid=int(tgt[4:]))
+        if srv:
+            own = srv["user_id"] == (ctx or {}).get("user_id")  # чужому серверу постоянный доступ ставит только его хозяин
+            return {"kind": "server" if own else "", "id": srv["id"], "title": srv["name"], "host": srv["host"]}
+    return {"kind": ""}
+
+
+def grant_always(name: str, ctx: dict, args: dict | None) -> None:
+    """Пользователь нажал «Всегда разрешать»: запоминаем ровно то, что было написано на кнопке."""
+    sc = approval_scope(name, ctx, args)
+    if sc["kind"] == "server":
+        db.ex("UPDATE servers SET auto=1 WHERE id=? AND user_id=?", (sc["id"], ctx["user_id"]))
+    elif sc["kind"] == "folder":
+        if ctx.get("project_id"):
+            db.update_project(ctx["project_id"], always_allow=1)
+        elif ctx.get("chat_id"):
+            db.ex("UPDATE chats SET always_allow=1 WHERE id=?", (ctx["chat_id"],))
+
+
 def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None) -> bool:
     from . import mcp
     if mcp.is_mcp(name):
@@ -1351,25 +1396,15 @@ def needs_approval(name: str, ctx: dict | None = None, args: dict | None = None)
         a = args or {}
         if (a.get("action") or "run").strip().lower() in ("read", "open", "list", "connect"):
             return False  # connect — пользователь сам дал в чате данные для входа; команды на сервере дальше идут по правилам сервера
-        tgt = (a.get("target") or "").strip()
-        if not tgt:
-            from . import term
-            uid = (ctx or {}).get("user_id")
-            u = db.q1("SELECT id,is_admin,can_exec FROM users WHERE id=?", (uid,)) if uid else None
-            try:
-                tgt = term.resolve_target(dict(u), bool(u and u["is_admin"] and u["id"] == db.owner_id()), "") if u else "local"
-            except PermissionError:
-                tgt = "local"
-        if tgt in ("local", "", "папка", "workspace"):
+        tgt = _terminal_target(ctx, a)
+        if tgt == "local":
             return needs_approval("run_command", ctx, a)
-        if tgt in ("root", "server", "сервер студии"):
+        if tgt == "root":
             return needs_approval("server_command", ctx, a)
+        if not tgt:
+            return True
         from . import term
-        uid = (ctx or {}).get("user_id")
-        try:
-            srv = term.server(uid, sid=int(tgt[4:])) if tgt.startswith("srv:") and uid else (term.server(uid, name=tgt) if uid else None)
-        except ValueError:
-            srv = None
+        srv = term.server((ctx or {}).get("user_id"), sid=int(tgt[4:]))
         return not (srv and srv["auto"])
     if name == "server_command" and server_access_auto():
         return False

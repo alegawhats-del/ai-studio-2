@@ -393,11 +393,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             save(status="running")
             call = pending.pop(0)
             i, part = find_tool_part(call["id"])
-            if decision.get("approve") and decision.get("always") and call["name"] in tools.ALWAYS_OK:
-                if tctx["project_id"]:
-                    db.update_project(tctx["project_id"], always_allow=1)
-                else:
-                    db.ex("UPDATE chats SET always_allow=1 WHERE id=?", (chat_id,))
+            if decision.get("approve") and decision.get("always"):
+                tools.grant_always(call["name"], tctx, tools.parse_args(call.get("arguments")))
             if decision.get("approve"):
                 part["status"] = "running"
                 yield {"type": "part", "index": i, "part": part}
@@ -408,6 +405,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 if tools.needs_approval(pending[0]["name"], tctx, tools.parse_args(pending[0].get("arguments"))):
                     i, part = find_tool_part(pending[0]["id"])
                     part["status"] = "pending"
+                    part["scope"] = tools.approval_scope(pending[0]["name"], tctx, tools.parse_args(pending[0].get("arguments")))
                     yield {"type": "part", "index": i, "part": part}
                     save(status="awaiting")
                     final_status = "awaiting"
@@ -817,6 +815,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     if tools.needs_approval(c["name"], tctx, tools.parse_args(c.get("arguments"))) and c["name"] in allowed:
                         i, part = find_tool_part(c["id"])
                         part["status"] = "pending"
+                        part["scope"] = tools.approval_scope(c["name"], tctx, tools.parse_args(c.get("arguments")))
                         yield {"type": "part", "index": i, "part": part}
                         job["pending"] = queue
                         save(status="awaiting")

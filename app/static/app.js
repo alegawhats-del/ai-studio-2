@@ -1695,7 +1695,7 @@ function fileCard(f, url) {
 }
 
 function renderApproval(p, m) {
-  const a = p.args || {};
+  const a = p.args || {}, sc = p.scope || {};
   const box = el("div", "part approve");
   const head = el("div", "approve-head");
   const chat = state.chats.find((c) => c.id === m.chat_id);
@@ -1703,6 +1703,7 @@ function renderApproval(p, m) {
   const txt = {
     github_push: ["git", "Отправить изменения на GitHub?"],
     run_command: ["terminal", "Разрешить выполнить команду?"],
+    terminal: ["terminal", sc.title ? `Выполнить на сервере «${sc.title}»${sc.host && sc.host !== sc.title ? ` (${sc.host})` : ""}?` : sc.kind === "folder" ? "Разрешить команду в терминале рабочей папки?" : `Разрешить команду в терминале${a.target ? ` «${a.target}»` : ""}?`],
     server_command: ["alert", "Выполнить на сервере с полными правами (вне песочницы)?"],
     user_rules: ["shield", a.action === "clear" ? `Удалить все правила для ${a.username}?` : a.action === "replace" ? `Заменить правила для ${a.username}?` : `Добавить правило для ${a.username}?`],
     write_file: ["file", a.exists ? `Перезаписать файл ${a.path}?` : `Создать файл ${a.path}?`],
@@ -1711,6 +1712,7 @@ function renderApproval(p, m) {
   head.innerHTML = icon(txt[0]) + `<span>${esc(txt[1])}</span>`;
   box.appendChild(head);
   if (p.name === "github_push") box.appendChild(el("pre", "", `папка: ${a.path || ""}\nкоммит: ${a.message || ""}${a.branch ? "\nветка: " + a.branch : ""}`));
+  else if (p.name === "terminal") box.appendChild(el("pre", "", a.command || (a.keys ? "клавиши: " + a.keys : a.action || "")));
   else if (p.name === "run_command" || p.name === "server_command") box.appendChild(el("pre", "", a.command || ""));
   else if (p.name === "user_rules" && a.text) box.appendChild(el("pre", "", a.text));
   else if (/^mcp_/.test(p.name)) box.appendChild(el("pre", "", JSON.stringify(a, null, 2).slice(0, 3000)));
@@ -1726,14 +1728,17 @@ function renderApproval(p, m) {
     delete_file: "Файл будет удалён из рабочей папки без возможности восстановления.",
   }[p.name];
   if (note) box.appendChild(el("p", "", note));
+  if (sc.root) box.appendChild(el("p", "", "Это сам сервер студии. Чтобы здесь не спрашивать: Админка → Интернет и агент → «Без подтверждений»."));
   const row = el("div", "row");
   const yes = el("button", "btn btn-accent btn-sm", p.name === "github_push" ? "Отправить" : "Разрешить один раз");
   yes.onclick = () => decide(m.id, p.id, true);
   row.appendChild(yes);
-  if (p.name !== "github_push" && p.name !== "server_command" && p.name !== "user_rules" && !/^mcp_/.test(p.name)) {
-    const always = el("button", "btn btn-sm", inProject ? "Всегда разрешать в проекте" : "Всегда разрешать в этом чате");
-    always.title = inProject ? "Файлы и команды только внутри папки этого проекта. Отключается в настройках проекта." : "Файлы и команды только внутри рабочей папки этого чата. Отключается в панели «Файлы».";
-    always.onclick = () => decide(m.id, p.id, true, true);
+  if (p.name !== "github_push" && p.name !== "server_command" && p.name !== "user_rules" && !/^mcp_/.test(p.name) && !(p.name === "terminal" && p.scope && !sc.kind)) {
+    const onSrv = p.name === "terminal" && sc.kind !== "folder";
+    const always = el("button", "btn btn-sm", onSrv ? "Всегда разрешать на этом сервере" : inProject ? "Всегда разрешать в проекте" : "Всегда разрешать в этом чате");
+    always.title = onSrv ? "Любые команды на этом сервере без вопросов, во всех твоих чатах. Отключается в Настройки → Серверы."
+      : inProject ? "Файлы и команды только внутри папки этого проекта. Отключается в настройках проекта." : "Файлы и команды только внутри рабочей папки этого чата. Отключается в панели «Файлы».";
+    always.onclick = () => decide(m.id, p.id, true, true, onSrv ? sc.title || "этот" : "");
     row.appendChild(always);
   }
   const no = el("button", "btn btn-sm btn-ghost", "Отклонить");
@@ -2057,10 +2062,11 @@ async function stopReply() {
   state.stopTimer = setTimeout(() => state.abort && state.abort.abort(), 4000);
 }
 
-async function decide(mid, callId, approve, always = false) {
+async function decide(mid, callId, approve, always = false, srv = "") {
   if (state.busy) return;
+  if (always && srv) toast(`На сервере «${srv}» больше не спрашиваю. Вернуть вопросы — в настройках серверов`);
   await runReply((signal) => fetch(`/api/messages/${mid}/approval`, postJSON({ call_id: callId, approve, always }, signal)));
-  if (always) {
+  if (always && !srv) {
     const c = state.chats.find((x) => x.id === state.chatId);
     if (c && c.project_id) { loadProjects(); toast("В этом проекте файлы и команды теперь разрешены всегда"); }
     else { if (c) c.always_allow = 1; toast("В этом чате файлы и команды теперь разрешены всегда. Отключить — в панели «Файлы»"); }
