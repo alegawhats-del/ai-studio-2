@@ -41,6 +41,7 @@
   const COLORS = { idle: [60, 202, 255], architect: [167, 139, 250], agent: [198, 242, 78], angry: [255, 90, 110] };
 
   const faces = [];
+  const live = { shown: "idle", role: null, speech: 0, mouth: 0, wave: 0, thinking: false, blink: [1, 1], ex: 0, ey: 0 };
   const clone = (e) => ({ lb: [...e.lb], rb: [...e.rb], m: [...e.m], sy: [...e.sy], gx: e.gx, gy: e.gy });
   let cur = clone(E.idle), from = clone(E.idle), to = clone(E.idle), t0 = 0, dur = 1;
   let held = "idle", shown = "idle", pulseTimer = 0, roleName = null, roleTimer = 0;
@@ -214,6 +215,7 @@
   // ---------- кадр
   function frame(now) {
     requestAnimationFrame(frame);
+    for (let i = faces.length - 1; i >= 0; i--) if (!faces[i].svg.isConnected) faces.splice(i, 1);  // лицо убрали со страницы
     if (!faces.length || document.hidden) { last = now; return; }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
@@ -290,6 +292,10 @@
     const dim = document.documentElement.dataset.theme === "light" ? 0.72 : 1;  // на светлой теме цвета темнее, иначе не видно
     const rgb = color.map((v) => Math.round(v * dim)).join(",");
 
+    // то же состояние — для второй маски (face3d.js)
+    live.shown = shown; live.role = roleName; live.speech = speech; live.mouth = reduce ? 0 : mouthT; live.wave = wave;
+    live.thinking = thinking; live.blink = blink; live.ex = now < glanceUntil || shown === "work" || shown === "focus" ? ex.x : 0; live.ey = 0;
+
     const s = smile.x;
     for (const f of faces) {
       if (f.colorKey !== rgb) {
@@ -339,7 +345,7 @@
   }
 
   window.Face = {
-    mount, set, pulse, feed, react, role,
+    mount, set, pulse, feed, react, role, live,
     get state() { return held; },
     get roleName() { return roleName; },
   };

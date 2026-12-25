@@ -305,9 +305,48 @@ $("#logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST
 
 let statusTimer = 0;
 let facesMounted = false;
+/* маска на главном экране: "particles" — объёмное лицо из частиц, "neon" — неоновая мордочка. Выбирает главный админ */
+let heroMask = "", hero3d = null;
+function mountHeroFace(mask) {
+  if (!window.Face) return;
+  mask = mask === "neon" ? "neon" : "particles";
+  if (mask === heroMask) return;
+  const box = $("#faceHero");
+  if (hero3d) { hero3d.destroy(); hero3d = null; }
+  box.innerHTML = "";
+  if (mask === "particles" && window.Face3D) hero3d = Face3D.mount(box, { stars: true });
+  if (!hero3d) Face.mount(box, { size: 170 });  // нет WebGL — остаётся неоновая
+  box.classList.toggle("p3d", !!hero3d);
+  $("#empty").classList.toggle("has3d", !!hero3d);
+  heroMask = mask;
+}
+/* лицо на главном экране реагирует на человека: печатает, выбирает подсказку, просто сидит */
+function homeLife() {
+  const home = () => !document.hidden && $("#faceHero").offsetParent && Face.state === "idle";
+  let typed = 0, next = 0;
+  const MOOD = [[/спасибо|супер|круто|класс|молодец|отлично|люблю/i, "happy"], [/не работает|сломал|ошибк|упал|бля|хуй|пизд|сука/i, "sad"], [/взлом|уязвим|секрет|хитр/i, "smirk"], [/\?\s*$/, "ask"]];
+  $("#input").addEventListener("input", () => {
+    const now = Date.now(), v = $("#input").value;
+    if (!home() || now - typed < 1400) return;
+    typed = now; next = now + 9000;
+    const m = v.trim() && MOOD.find(([rx]) => rx.test(v.slice(-60)));
+    Face.pulse(m ? m[1] : "inspect", m ? 2600 : 1500);
+  });
+  $("#starters").addEventListener("pointerover", (e) => {
+    const b = e.target.closest("button");
+    if (b && !b.contains(e.relatedTarget) && home()) { Face.pulse("ask", 1100); next = Date.now() + 8000; }
+  });
+  setInterval(() => {
+    const now = Date.now();
+    if (!home() || now < next) return;
+    if (next) Face.pulse(["smirk", "inspect", "happy", "ask", "think"][Math.floor(Math.random() * 5)], 1400 + Math.random() * 1400);
+    next = now + 9000 + Math.random() * 12000;
+  }, 1000);
+}
 async function showApp() {
   refreshTasksBadge();
-  if (window.Face && !facesMounted) { facesMounted = true; Face.mount($("#faceTop")); Face.mount($("#faceHero"), { size: 170 }); }
+  if (window.Face && !facesMounted) { facesMounted = true; Face.mount($("#faceTop")); homeLife(); }
+  mountHeroFace(state.me.face);
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#meName").textContent = state.me.username;
@@ -3178,10 +3217,36 @@ function openAdmin(first) {
   ...(state.me.is_owner ? [{ id: "backup", label: "Копия настроек", render: renderBackup }, { id: "mcp", label: "Подключения", render: renderMcp }, { id: "upd", label: "Обновления", render: renderUpdates }, { id: "train", label: "Обучение", render: renderTraining }] : []),
   ...(state.me.is_owner ? [{ id: "cloud", label: "Облако", render: renderCloud }] : []),
   { id: "skills", label: "Навыки", render: renderSkills },
+  ...(state.me.is_owner ? [{ id: "look", label: "Маска", render: renderLook }] : []),
   ...(state.me.is_owner ? [{ id: "mon", label: "Мониторинг", render: renderMonitor }, { id: "diag", label: "Диагностика", render: renderDiag }] : []),
 ], first);
 }
 $("#adminBtn").onclick = () => openAdmin();
+
+/* маска студии: две на выбор, превью живые */
+function renderLook(body) {
+  body.innerHTML = "";
+  body.appendChild(el("p", "muted", "Лицо на главном экране, где начинается новый чат. Обе маски следят за мышью и показывают эмоции. Выбор действует для всех пользователей, у остальных обновится при следующем открытии студии."));
+  const grid = el("div", "mask-grid");
+  const cards = {};
+  for (const [id, title, hint] of [["particles", "Лицо из частиц", "Объёмное, поворачивается за курсором"], ["neon", "Неоновая мордочка", "Та, что была раньше"]]) {
+    const c = el("button", "mask-card"); c.type = "button";
+    const pv = el("div", "mask-pv " + id);
+    c.append(pv, el("b", "", title), el("span", "", hint));
+    c.onclick = async () => {
+      if (state.me.face === id) return;
+      try { await api("/api/admin/settings", { method: "PUT", json: { face_mask: id } }); } catch (e) { return toast(e.message, true); }
+      state.me.face = id; mark(); mountHeroFace(id); toast("Маска: " + title.toLowerCase());
+    };
+    cards[id] = c;
+    grid.appendChild(c);
+  }
+  const mark = () => { for (const id in cards) cards[id].setAttribute("aria-pressed", state.me.face === id); };
+  mark();
+  body.appendChild(grid);
+  if (!(window.Face3D && Face3D.mount(cards.particles.firstChild, { points: 12000 }))) cards.particles.firstChild.append(el("span", "muted", "В этом браузере нет WebGL: вместо неё покажется неоновая"));
+  if (window.Face) Face.mount(cards.neon.firstChild, { size: 130 });
+}
 
 async function renderBackup(body) {
   body.innerHTML = "";

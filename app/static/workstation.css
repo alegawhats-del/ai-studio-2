@@ -310,3 +310,19 @@ html[data-theme="light"] .hljs-deletion { color: #82071E; background-color: #FFE
 .skill-edit { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--agent, #C6F24E); border-radius: 14px; }
 .task-form-row { flex-wrap: wrap; }
 .task-form-row select[hidden] { display: none; }
+
+/* маска из частиц (face3d.js) */
+.face3d { display: block; width: 100%; height: 100%; cursor: pointer; position: relative; }
+.face3d-sky { position: absolute; inset: 0 -32%; width: 164%; height: 100%; pointer-events: none;
+  -webkit-mask-image: radial-gradient(closest-side, #000 45%, transparent); mask-image: radial-gradient(closest-side, #000 45%, transparent); }
+.face-hero.p3d { position: relative; width: min(500px, 100%); height: clamp(210px, 38vh, 430px); margin: 0 auto 6px; }
+.empty.has3d { padding-top: clamp(4px, 2vh, 28px); }
+.empty.has3d h1 { margin-bottom: clamp(18px, 3vh, 32px); position: relative; }
+@media (max-width: 760px) { .face-hero.p3d { height: clamp(200px, 36vh, 320px); } .face3d-sky { inset: 0; width: 100%; } }
+.mask-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.mask-card { display: flex; flex-direction: column; gap: 4px; padding: 12px; text-align: left; font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 14px; cursor: pointer; }
+.mask-card:hover { border-color: color-mix(in srgb, var(--agent) 40%, var(--line)); }
+.mask-card[aria-pressed="true"] { border-color: var(--agent); box-shadow: inset 0 0 0 1px var(--agent); }
+.mask-card > span { color: var(--muted); font-size: 13px; line-height: 1.4; }
+.mask-pv { height: 210px; margin-bottom: 8px; border-radius: 10px; background: var(--lacquer, var(--panel)); display: flex; align-items: center; justify-content: center; overflow: hidden; pointer-events: none; }
+.mask-pv.neon .face { width: 130px; }

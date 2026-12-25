@@ -186,6 +186,7 @@ def _public_user(u):
         "github": _mask(u.get("github_token", "")),
         "totp": bool(u.get("totp_enabled")),
         "view_chats": can_view_chats(u),
+        "face": "neon" if tools.cfg("face_mask") == "neon" else "particles",
         "llm_model": llm.LLM_MODEL,
     }
 
@@ -2470,6 +2471,11 @@ async def admin_save_settings(data: dict, a=Depends(admin_user)):
                 if not is_owner(a):
                     raise HTTPException(403, "Общую память меняет только главный администратор")
                 v = v[: tools.MEMORY_LIMIT]
+            if k == "face_mask":
+                if not is_owner(a):
+                    raise HTTPException(403, "Маску выбирает только главный администратор")
+                if v not in ("particles", "neon"):
+                    raise HTTPException(400, "Маска: particles или neon")
             if k == "proxy_url" and v and not re.match(r"^(https?|socks5h?|socks4)://", v):
                 raise HTTPException(400, "Прокси в формате http://логин:пароль@хост:порт или socks5://хост:порт")
             db.set_setting(k, v[:8000])

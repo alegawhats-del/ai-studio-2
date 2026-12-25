@@ -38,6 +38,7 @@ SETTING_DEFAULTS = {
     "auto_check": os.environ.get("AUTO_CHECK", "1"),   # автопроверка кода, который написал агент
     "browser": os.environ.get("BROWSER", "1"),         # браузер для агента (Camoufox)
     "auto_memory": os.environ.get("AUTO_MEMORY", "1"), # модель сама откладывает важное в долгую память
+    "face_mask": "particles",     # маска на главном экране: particles — объёмное лицо из частиц, neon — неоновая мордочка
     "resume_after_restart": "1",  # после перезапуска студии/сервера прерванные ответы и задачи продолжаются сами
 }
 MEMORY_LIMIT = 8000
