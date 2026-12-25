@@ -49,13 +49,15 @@
     return [x, y, z];
   }
   function noise(x, y, z) {  // дешёвый гладкий шум: сгустки частиц
-    return 0.5 + 0.5 * Math.sin(x * 9.1 + Math.sin(y * 7.3 + z * 3) * 1.7) * Math.sin(y * 11.7 + Math.sin(x * 5.9) * 2.1);
+    const a = Math.sin(x * 9.1 + Math.sin(y * 7.3 + z * 3) * 1.7) * Math.sin(y * 11.7 + Math.sin(x * 5.9) * 2.1);
+    const b = Math.sin(x * 21.3 + Math.sin(y * 17.1) * 1.3 + z * 9) * Math.sin(y * 24.7 + Math.sin(x * 19.3 + z * 7) * 1.5);
+    return 0.5 + 0.28 * a + 0.22 * b;
   }
   const gauss = () => { let s = 0; for (let i = 0; i < 6; i++) s += Math.random(); return (s - 3) / 0.707; };
 
   const STRIDE = 11;  // p3 n3 r4(порог, размер, фаза, сгусток) eye1
   function points(total) {
-    const eyeN = Math.round(total * 0.016), n = total - eyeN * 2;
+    const eyeN = Math.round(total * 0.011), n = total - eyeN * 2;
     const a = new Float32Array(total * STRIDE);
     let o = 0;
     const put = (p, nr, r, eye) => { a.set(p, o); a.set(nr, o + 3); a.set(r, o + 6); a[o + 10] = eye; o += STRIDE; };
@@ -98,6 +100,10 @@ void main() {
   q += 0.005 * vec3(sin(t * 1.3 + r.z * 40.0), cos(t * 1.1 + r.z * 57.0), sin(t * 0.9 + r.z * 23.0));
   float loose = step(0.965, r.z) * (1.0 - isEye), life = fract(t * 0.07 + r.x);                // отлетающие искры
   q += loose * life * (n * 0.45 + vec3(0.25 * sin(r.y * 30.0), 0.18 * life, 0.0));
+  // правый край рассыпается: чем дальше в тень, тем сильнее частицы разлетаются
+  float far = smoothstep(0.25, 0.85, p.x) * (1.0 - isEye);
+  q += far * (0.03 + 0.16 * r.x * r.x) * vec3(0.5 + 0.5 * sin(r.z * 61.0), 0.7 * sin(r.z * 37.0 + r.y * 11.0), 0.0);
+  q += (1.0 - isEye) * 0.030 * r.x * r.x * vec3(sin(r.z * 71.0), cos(r.z * 43.0), 0.0);
   vec3 dir = vec3(sin(r.z * 91.0), cos(r.x * 77.0), sin(r.x * 53.0 + r.z * 31.0));
   q += dir * burst * (0.12 + 0.55 * r.x);                                                       // рассыпаться и собраться
 
@@ -112,21 +118,24 @@ void main() {
     // акценты, чтобы черты читались при любом повороте: спинка и кончик носа, губы, подбородок, брови, лоб
     float side = smoothstep(0.30, -0.18, p.x);
     float acc = 0.50 * gs(p.x + 0.035, 0.065) * smoothstep(-0.16, 0.0, p.y) * smoothstep(0.55, 0.3, p.y)
-      + 0.60 * gs(p.x, 0.10 + 0.08 * r.z) * gs(p.y + 0.14 + 0.02 * r.w, 0.06)
+      + 0.60 * gs(p.x, 0.085 + 0.07 * r.z) * gs(p.y + 0.135 - 3.2 * p.x * p.x, 0.055 + 0.02 * r.z)
       + 0.42 * gs(p.y + 0.525 - 0.02 * gs(ax - 0.07, 0.05), 0.036) * smoothstep(0.38, 0.12, ax)
       + 0.62 * gs(p.y + 0.69, 0.045) * smoothstep(0.30, 0.06, ax)
       + 0.50 * gs(p.x, 0.26) * gs(p.y + 1.04, 0.085)
       + 0.46 * gs(p.y - 0.47 + 0.16 * (ax - 0.3) * (ax - 0.3), 0.045) * smoothstep(0.08, 0.2, ax) * smoothstep(0.66, 0.4, ax)
       + 0.34 * gs(p.x + 0.05, 0.34) * gs(p.y - 0.72, 0.13);
-    float rim = pow(max(dot(N, normalize(vec3(0.95, 0.05, 0.12))), 0.0), 3.0);
-    lum = pow(d, 3.2) * 0.92 + acc * mix(0.55, 1.0, side) + 0.30 * rim * smoothstep(0.62, 0.95, r.w) + 0.016;
+    // теневая сторона: не контур по краю, а рыхлые облачка частиц на щеке, скуле и виске
+    float shade = smoothstep(-0.15, 0.40, N.x) * smoothstep(0.12, 0.72, N.z);
+    float fog = shade * (0.35 + 0.95 * r.w) * (0.045 + 0.17 * gs(p.y + 0.06, 0.20) * smoothstep(0.15, 0.4, p.x) + 0.12 * gs(p.y + 0.95, 0.30) + 0.05 * gs(p.y - 0.62, 0.2));
+    lum = pow(d, 3.2) * 0.92 + acc * mix(0.55, 1.0, side) + fog + 0.010;
     lum *= 0.72 + 0.5 * r.w;
     lum *= 1.0 - 0.97 * gs(p.y + 0.605, 0.034) * smoothstep(0.36, 0.27, ax);                   // щель рта
     lum *= 1.0 - 0.92 * gs(ax - 0.35, 0.19) * gs(p.y - 0.27, 0.10);                            // тёмные глазницы
     lum *= 1.0 - 0.80 * gs(p.y + 0.82, 0.055) * smoothstep(0.36, 0.1, ax);                      // тень под губой
+    lum *= 1.0 - 0.9 * smoothstep(-0.145, -0.20, p.y - 2.4 * p.x * p.x) * gs(p.y + 0.24, 0.10) * smoothstep(0.24, 0.12, ax);   // низ носа скруглён
     lum *= 1.0 - 0.75 * gs(p.y + 0.34, 0.07) * smoothstep(0.2, 0.05, ax);                       // тень под носом
     lum *= smoothstep(1.16, 0.7, p.y + 0.28 * r.x);                                             // лоб растворяется вверху
-    lum *= smoothstep(0.02, 0.22, N.z);
+    lum *= smoothstep(0.0, mix(0.30, 0.62, smoothstep(-0.2, 0.5, N.x)), N.z + 0.12 * (r.y - 0.9));   // край лица тает, а не обрывается линией
   }
   float th = isEye > 0.5 ? -1.0 : r.x * 0.92;
   float a = smoothstep(th, th + 0.10, lum) * (0.42 + 0.58 * lum);
@@ -194,7 +203,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
     canvas.setAttribute("aria-label", "Лицо студии");
     const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
     if (!gl) return null;
-    const total = opt.points || 34000;
+    const total = opt.points || 60000;
     let pr, U;
     function init() {
       pr = program(gl);
@@ -214,7 +223,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
     try { init(); } catch (e) { console.warn("Face3D:", e); return null; }
     el.appendChild(canvas);
 
-    // редкое созвездие позади лица
+    // редкие мерцающие точки позади лица
     let sky = null, sc = null, nodes = [];
     if (opt.stars) {
       sky = document.createElement("canvas"); sky.className = "face3d-sky"; sky.setAttribute("aria-hidden", "true");
@@ -227,12 +236,6 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
       sc.clearRect(0, 0, W, H);
       const c = col.map((v) => Math.round((light ? v * 0.7 : mix(v, 0.6, 0.35)) * 255)).join(",");
       for (const n of nodes) { if (!reduce) { n.x += n.vx * dt; n.y += n.vy * dt; } if (n.x < 0 || n.x > 1) n.vx *= -1; if (n.y < 0 || n.y > 1) n.vy *= -1; }
-      sc.lineWidth = dpr * 0.7;
-      const far = 120 * dpr;
-      for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i], b = nodes[j], d = Math.hypot((a.x - b.x) * W, (a.y - b.y) * H);
-        if (d < far) { sc.strokeStyle = `rgba(${c},${(0.22 * (1 - d / far)).toFixed(3)})`; sc.beginPath(); sc.moveTo(a.x * W, a.y * H); sc.lineTo(b.x * W, b.y * H); sc.stroke(); }
-      }
       for (const n of nodes) { sc.fillStyle = `rgba(${c},${(0.35 + 0.2 * Math.sin(t + n.p)).toFixed(2)})`; sc.beginPath(); sc.arc(n.x * W, n.y * H, n.r * dpr, 0, 7); sc.fill(); }
     }
 
@@ -283,7 +286,7 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
       const k = 0.62;
       gl.uniform2f(U.scale, k * H / W, k);
       gl.uniform3f(U.rot, pitch.x + v[8] + Math.sin(t * 0.9) * 0.012, 0.13 + yaw.x, v[7] - yaw.x * 0.07);
-      gl.uniform1f(U.px, (H / 400) * 2.0);
+      gl.uniform1f(U.px, Math.max(1.35 * dpr, (H / 400) * 1.62 * (total < 20000 ? 1.35 : 1)));
       gl.uniform1f(U.t, reduce ? 0 : t % 1000);
       gl.uniform1f(U.smile, v[0]);
       gl.uniform1f(U.open_, open + (live.shown === "ask" ? 0.18 : 0));
