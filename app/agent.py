@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import automem, checks, comfy, db, gpu, llm, mcp, sched, selfupdate, term, tools
+from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, sched, selfupdate, term, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -646,6 +646,45 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                             trace.append({"role": "user", "content": "[Автопроверка студии] В изменённых файлах найдены ошибки. Исправь их, "
                                                                      "затем коротко скажи пользователю, что было не так.\n\n" + report})
                             continue
+                    # обещал файл — файл должен быть в чате
+                    if not any(p["type"] == "tool" and p["name"] == "share_files" and p.get("status") == "done" for p in parts):
+                        try:
+                            kind = deliver.claims(step_text, strict="share_files" not in allowed)
+                            found = deliver.find(ws, step_text, kind, msg["created"])
+                        except Exception as e:  # noqa: BLE001
+                            kind, found = "", []
+                            log.warning("deliver check failed chat=%s: %r", chat_id, e)
+                        promised = bool(kind)
+                        if not found and kind and not job.get("deliver_nudged") and "share_files" in allowed:
+                            job["deliver_nudged"] = 1
+                            trace.append({"role": "assistant", "content": step_text or ""})
+                            trace.append({"role": "user", "content": deliver.NUDGE})
+                            yield {"type": "status", "text": "Файла в чате нет — прошу отдать"}
+                            continue
+                        archive = ""
+                        if not found and kind == "archive":
+                            # просьба не помогла: пакуем то, что модель записала в этом ответе
+                            found = [c for c in dict.fromkeys((p.get("meta") or {}).get("path") for p in parts if p["type"] == "tool"
+                                                              and p["name"] == "write_file" and p.get("status") == "done") if c]
+                            archive = "files" if found else ""
+                        if found:
+                            for group in ([found] if archive else [[f] for f in found]):
+                                try:
+                                    r = await asyncio.to_thread(tools.share_files, ws, full_user, group, archive)
+                                except Exception as e:  # noqa: BLE001
+                                    log.warning("auto share failed chat=%s: %r", chat_id, e)
+                                    continue
+                                parts.append({"type": "tool", "id": "auto_" + uuid.uuid4().hex[:12], "name": "share_files", "status": "done",
+                                              "args": {"paths": ", ".join(group)[:600], "archive": archive, "secrets": False},
+                                              "meta": {"files": [{"fid": r["fid"], "mime": r["mime"], "path": r["name"], "size": r["size"], "count": r["count"]}],
+                                                       "skipped": r["skipped"], "auto": True}})
+                                yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                                promised = False
+                        if promised:
+                            parts.append({"type": "text", "text": "⚠️ **Файла для скачивания нет.** Модель написала, что отдала его, но в чат он не попал. "
+                                          + ("Попроси: «собери архив и отдай через share_files»." if "share_files" in allowed
+                                             else "В этом чате она не может создавать файлы: включи «Агент» и повтори просьбу.")})
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
                     break
 
                 for c in calls:

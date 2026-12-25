@@ -1413,7 +1413,10 @@ function fillAssistant(wrap, m, live = false) {
   $$(":scope > .actions", wrap).forEach((n) => n.remove());
   if (m.mode === "text") {
     const parts = m.parts && m.parts.length ? m.parts : legacyParts(m);
+    m._shared = !live && m.status !== "running" && m.status !== "awaiting";
     parts.forEach((p, i) => body.appendChild(renderPart(p, i, m, live && i === parts.length - 1)));
+    const shared = m._shared && sharedFiles(parts);
+    if (shared) body.appendChild(shared);
     if (m.status === "error") body.appendChild(el("div", "error-box", m.error || "Ошибка"));
     if (m.stopped && m.status === "done") body.appendChild(el("div", "note", "Остановлено"));
     if (!live && m.status !== "running") {
@@ -1619,7 +1622,8 @@ function renderPart(p, i, m, live) {
   else head.onclick = () => step.classList.toggle("open");
   if (p.status === "error" || (p.name === "run_command" && p.status === "done" && meta.exit_code)) step.classList.add("open");
   step.append(head, bodyEl);
-  if (meta.files && meta.files.length) step.appendChild(genMedia(meta.files));
+  // отданные файлы в законченном ответе показываем внизу, под текстом (см. sharedFiles), а не среди шагов
+  if (meta.files && meta.files.length && !(p.name === "share_files" && m && m._shared)) step.appendChild(genMedia(meta.files));
   return step;
 }
 
@@ -1643,6 +1647,16 @@ function genMedia(files) {
     grid.appendChild(card);
   }
   return grid;
+}
+
+// все файлы, отданные в ответе, одним блоком в конце: последняя версия каждого
+function sharedFiles(parts) {
+  const by = new Map();
+  for (const p of parts) if (p.type === "tool" && p.name === "share_files" && p.status === "done") for (const f of (p.meta && p.meta.files) || []) { by.delete(f.path); by.set(f.path, f); }
+  if (!by.size) return null;
+  const box = el("div", "part shared");
+  box.append(el("div", "shared-h", by.size > 1 ? "Файлы для скачивания" : "Файл для скачивания"), genMedia([...by.values()]));
+  return box;
 }
 
 // готовый файл или архив от агента: имя, размер, кнопка «Скачать»
