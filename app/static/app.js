@@ -1188,14 +1188,37 @@ if (canNotify && "serviceWorker" in navigator) {
 function notifyOn() { return canNotify && Notification.permission === "granted" && localStorage.getItem("ap_notify") !== "0"; }
 function awayFromTab() { return document.hidden || !document.hasFocus(); }
 const notified = new Set();
+/* вкладок студии может быть несколько, а уведомление нужно одно: кто первый записал событие в общую память браузера, тот и сообщает */
+async function claimNotice(key) {
+  if (notified.has(key)) return false;
+  notified.add(key);
+  const take = () => {
+    try {
+      const now = Date.now(), all = JSON.parse(localStorage.getItem("ap_ntf") || "{}");
+      for (const k in all) if (now - all[k] > 180000) delete all[k];
+      if (all[key]) return false;
+      all[key] = now;
+      localStorage.setItem("ap_ntf", JSON.stringify(all));
+    } catch (_) {}
+    return true;
+  };
+  setTimeout(() => notified.delete(key), 180000);
+  return navigator.locks ? navigator.locks.request("ap_ntf", take) : take();
+}
+/* человек смотрит в студию в другой вкладке: там он и так всё видит */
+function markFocus() { try { if (!document.hidden && document.hasFocus()) localStorage.setItem("ap_focus", Date.now()); } catch (_) {} }
+function focusElsewhere() { try { return Date.now() - Number(localStorage.getItem("ap_focus") || 0) < 4000; } catch (_) { return false; } }
+setInterval(markFocus, 1500);
+addEventListener("focus", markFocus);
 function plainSnippet(t) {
   return (t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/```[\s\S]*?```/g, " [код] ").replace(/[#*_`>|[\]]/g, "").replace(/\(https?:[^)]+\)/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 async function showNotice(title, body, chatId, key, force) {
-  if (!(force ? canNotify && Notification.permission === "granted" : notifyOn() && awayFromTab())) return;
-  if (key && notified.has(key)) return;
-  if (key) notified.add(key);
-  const opts = { body: body || "", tag: key || "ap", icon: "/static/notify.png", badge: "/static/notify.png", data: { url: chatId ? "/#c" + chatId : "/" } };
+  if (!force) {
+    if (!notifyOn() || !(await claimNotice(key)) || !awayFromTab() || focusElsewhere()) return;
+  } else if (!canNotify || Notification.permission !== "granted") return;
+  // у чата одно уведомление: новое заменяет старое, а не копится рядом
+  const opts = { body: body || "", tag: chatId ? "c" + chatId : key || "ap", renotify: true, icon: "/static/notify.png", badge: "/static/notify.png", data: { url: chatId ? "/#c" + chatId : "/" } };
   try {
     if (swReg && swReg.showNotification) return await swReg.showNotification(title, opts);
     const n = new Notification(title, opts);
@@ -1253,7 +1276,7 @@ async function pollChats() {
         const nowAwaiting = !old.awaiting && c.awaiting;
         if (finished || nowAwaiting) {
           const [t, b] = noticeFor(c);
-          showNotice(t, b, c.id, `c${c.id}:${c.last_reply}:${c.awaiting ? "a" : "d"}`);
+          showNotice(t, b, c.id, c.awaiting ? `m${c.last_id}:a:${c.last_reply}` : `m${c.last_id}:d`);
         }
         if (document.hidden || c.id === state.chatId) continue;
         if (old.busy && !c.busy) toast(c.awaiting ? `«${c.title}» ждёт твоего разрешения` : `Готов ответ в чате «${c.title}»`);
@@ -3355,7 +3378,7 @@ function renderNotify(body) {
     row("Показывать начало ответа", "Если выключить, будет только название чата: удобно, когда экран видят другие", localStorage.getItem("ap_notify_text") !== "0", (v) => localStorage.setItem("ap_notify_text", v ? "1" : "0")),
   );
   const t = el("button", "btn", "Прислать пробное уведомление");
-  t.onclick = () => { notified.delete("test"); showNotice("Проверка уведомлений", "Ответ готов. Нажми, чтобы открыть чат", state.chatId, "test", true); };
+  t.onclick = () => { showNotice("Проверка уведомлений", "Ответ готов. Нажми, чтобы открыть чат", state.chatId, "test", true); };
   f.appendChild(t);
   f.appendChild(el("p", "help", "Настройка действует в этом браузере. На телефоне уведомления работают в Chrome на Android; на iPhone только если добавить сайт на экран «Домой»."));
 }

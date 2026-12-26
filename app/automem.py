@@ -138,7 +138,7 @@ async def extract(amid: int, user: dict):
             parts = list(am.get("parts") or [])
             for s in saved:
                 parts.append({"type": "tool", "id": f"mem{len(parts)}", "name": "remember", "args": s, "status": "done", "auto": True})
-            db.update_message(amid, parts=parts)
+            db.update_message(amid, touch=False, parts=parts)
             log.info("automem chat=%s saved %d", am.get("chat_id"), len(saved))
     except Exception as e:  # noqa: BLE001
         log.warning("automem failed amid=%s: %r", amid, e)

@@ -1831,7 +1831,7 @@ async def rate_message(mid: int, data: RatingIn, u=Depends(current_user)):
     if data.rating not in (0, 1, 2, 3, 4):
         raise HTTPException(400, "Оценка от 1 до 4")
     ideal = data.ideal.strip()[:20000] if data.rating else ""
-    db.update_message(mid, rating=data.rating, ideal=ideal, rated_by=u["id"] if data.rating else None)
+    db.update_message(mid, touch=False, rating=data.rating, ideal=ideal, rated_by=u["id"] if data.rating else None)
     return {"ok": True, "rating": data.rating, "ideal": ideal}
 
 

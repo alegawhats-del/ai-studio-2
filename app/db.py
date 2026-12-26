@@ -301,6 +301,7 @@ def list_chats(user_id: int):
         "EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.role='assistant' AND m.status IN ('queued','running')) busy,"
         "EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.status='awaiting') awaiting,"
         "(SELECT MAX(m.updated) FROM messages m WHERE m.chat_id=c.id AND m.role='assistant' AND m.status IN ('done','error','awaiting')) last_reply,"
+        "(SELECT MAX(m.id) FROM messages m WHERE m.chat_id=c.id AND m.role='assistant') last_id,"
         "(SELECT m.mode || '|' || m.status || '|' || substr(m.content,1,220) FROM messages m WHERE m.chat_id=c.id AND m.role='assistant' ORDER BY m.id DESC LIMIT 1) last_text "
         "FROM chats c WHERE c.user_id=? ORDER BY c.updated DESC",
         (user_id,),
@@ -440,7 +441,8 @@ def add_message(chat_id, role, mode, content="", attachments=None, options=None,
     return mid
 
 
-def update_message(mid, **fields):
+def update_message(mid, touch: bool = True, **fields):
+    """touch=False — правка задним числом (память, оценка): время ответа не меняется, иначе он снова считается новым."""
     if not fields:
         return
     sets, args = [], []
@@ -449,8 +451,9 @@ def update_message(mid, **fields):
             v = json.dumps(v, ensure_ascii=False)
         sets.append(f"{k}=?")
         args.append(v)
-    sets.append("updated=?")
-    args.append(time.time())
+    if touch:
+        sets.append("updated=?")
+        args.append(time.time())
     args.append(mid)
     ex(f"UPDATE messages SET {','.join(sets)} WHERE id=?", tuple(args))
 
