@@ -353,3 +353,22 @@ html[data-theme="light"] .hljs-deletion { color: #82071E; background-color: #FFE
 /* лицо из частиц в шапке */
 .face-top.p3d { width: 46px; height: 50px; margin: -6px 4px -6px -2px; }
 @media (max-width: 760px) { .face-top.p3d { width: 38px; height: 44px; } }
+
+/* оформление ответов: рамки, маркер, цветной текст */
+:root { --t-red: #FF8577; --t-amber: #F5C04E; --t-green: #62DFA6; --t-blue: #6CB8FF; --t-violet: #B9A2FF; }
+html[data-theme="light"] { --t-red: #B3261E; --t-amber: #855300; --t-green: #11693F; --t-blue: #0B5CAD; --t-violet: #5B37CC; }
+.n-red, .t-red { --tone: var(--t-red); } .n-amber, .t-amber { --tone: var(--t-amber); } .n-green, .t-green { --tone: var(--t-green); }
+.n-blue, .t-blue { --tone: var(--t-blue); } .n-violet, .t-violet { --tone: var(--t-violet); }
+.md .tint { color: var(--tone); font-weight: 550; }
+.md .tint code { color: inherit; }
+.md mark { color: var(--text-strong); background: color-mix(in srgb, var(--t-amber) 26%, transparent); padding: 1px 5px; border-radius: 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.md .callout { margin: 4px 0 14px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--tone) 38%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--tone) 8%, var(--panel)); }
+.md .note-h { display: flex; align-items: center; gap: 8px; color: var(--tone); font-weight: 600; font-size: 14px; }
+.md .note-h .ico { width: 16px; height: 16px; flex: none; }
+.md .note-b { margin-top: 5px; color: var(--text); }
+.md .note-b > :last-child { margin-bottom: 0; }
+.md strong { color: var(--text-strong); font-weight: 650; }
+.md .tint strong, .md mark strong { color: inherit; }
+.md li::marker { color: color-mix(in srgb, var(--arch) 75%, var(--muted)); }
+.md ol > li::marker { font-weight: 600; }
+.md .note-b:empty { display: none; }

@@ -36,6 +36,16 @@ def _args_line(args) -> str:
     return "; ".join(bits).replace("\n", " ")
 
 
+def _plain(text: str) -> str:
+    """Переписка для чтения вне студии: цветные метки [[green:…]] и ==маркер== убираем, рамка остаётся цитатой. Код не трогаем."""
+    out = re.split(r"(```.*?(?:```|$)|`[^`\n]*`)", text or "", flags=re.S)
+    for i in range(0, len(out), 2):
+        s = re.sub(r"\[\[[a-zа-яё]+:([^\n]+?)\]\]", r"\1", out[i], flags=re.I)
+        s = re.sub(r"==(?![\s=])([^\n=]*[^\s=])==(?=$|[\s.,;:!?)»\"*])", r"\1", s, flags=re.M)
+        out[i] = re.sub(r"^(\s*>\s*)\[!(\w+)\]", lambda m: f"{m[1]}**{m[2].capitalize()}**", s, flags=re.M)
+    return "".join(out)
+
+
 def _fence(text: str) -> str:
     n = max([3] + [len(m) + 1 for m in re.findall(r"`{3,}", text or "")])
     return "`" * n
@@ -116,10 +126,10 @@ def _write_chat(z: zipfile.ZipFile, chat: dict, prefix: str = "", seen: dict | N
                 elif t == "user_note" and p.get("text"):
                     out += [f"> Сообщение пользователя по ходу работы: {p['text']}", ""]
                 elif t == "text" and (p.get("text") or "").strip():
-                    out += [p["text"].strip(), ""]
+                    out += [_plain(p["text"].strip()), ""]
                     text_done = True
             if not text_done and (m.get("content") or "").strip():
-                out += [m["content"].strip(), ""]
+                out += [_plain(m["content"].strip()), ""]
             if m.get("reasoning") and not any(p.get("type") == "reasoning" and p.get("text") for p in parts):
                 out += ["<details><summary>Размышления</summary>", "", m["reasoning"].strip(), "", "</details>", ""]
         for fid in (m.get("outputs") or []):

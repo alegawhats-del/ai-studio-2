@@ -79,6 +79,7 @@ function newTab(hash) {
 }
 
 const ICONS = {
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/>',
   pin: '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/>',
   plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>',
   star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>',
@@ -259,6 +260,83 @@ function dialog({ text, ok = "Ок", danger = false, input = null, inputType = "
 
 /* ============ markdown ============ */
 marked.setOptions({ gfm: true, breaks: true });
+/* оформление ответов: ==маркер==, [[green:цветной текст]] и рамки > [!ВАЖНО]. Внутри кода ничего из этого не срабатывает */
+const TINTS = { red: "red", "красный": "red", amber: "amber", orange: "amber", yellow: "amber", "жёлтый": "amber", "желтый": "amber", "оранжевый": "amber",
+  green: "green", "зелёный": "green", "зеленый": "green", blue: "blue", "синий": "blue", "голубой": "blue", violet: "violet", purple: "violet", "фиолетовый": "violet" };
+const TINT_RE = new RegExp(`^\\[\\[(${Object.keys(TINTS).join("|")}):([^\\n]+?)\\]\\]`, "i");
+const TINT_TAIL = new RegExp(`\\[\\[(?:${Object.keys(TINTS).join("|")}):([^\\]\\n]*)\\]?$`, "i");
+marked.use({ extensions: [
+  { name: "tint", level: "inline", start: (s) => s.indexOf("[["),
+    tokenizer(s) { const m = TINT_RE.exec(s); if (m) return { type: "tint", raw: m[0], tone: TINTS[m[1].toLowerCase()], tokens: this.lexer.inlineTokens(m[2].trim()) }; },
+    renderer(t) { return `<span class="tint t-${t.tone}">${this.parser.parseInline(t.tokens)}</span>`; } },
+  { name: "hl", level: "inline", start: (s) => s.indexOf("=="),
+    tokenizer(s) { const m = /^==(?![\s=])([^\n=]*[^\s=])==(?=$|[\s.,;:!?)»"*])/.exec(s); if (m) return { type: "hl", raw: m[0], tokens: this.lexer.inlineTokens(m[1]) }; },
+    renderer(t) { return `<mark>${this.parser.parseInline(t.tokens)}</mark>`; } },
+] });
+// виды рамок: цвет, значок и слова, по которым узнаём
+const NOTES = [
+  ["red", "alert", /^(?:ошибк\S*|опасно|стоп|error|danger|caution)$/i],
+  ["amber", "alert", /^(?:важно|внимание|осторожно|учти|предупреждение|warning|important|attention)$/i],
+  ["green", "check", /^(?:итог\S*|готово|результат|вывод|главное|done|success|summary)$/i],
+  ["violet", "spark", /^(?:совет|подсказка|идея|рекомендую|tip|hint)$/i],
+  ["blue", "info", /^(?:заметка|примечание|справка|коротко|пример|note|info|example)$/i],
+];
+const noteKind = (w) => NOTES.find(([, , rx]) => rx.test((w || "").trim()));
+const NOTE_RU = { error: "Ошибка", danger: "Опасно", caution: "Осторожно", warning: "Внимание", important: "Важно", attention: "Внимание", done: "Готово", success: "Готово",
+  summary: "Итог", tip: "Совет", hint: "Подсказка", note: "Заметка", info: "Справка", example: "Пример" };
+function noteBox(kind, title) {
+  const box = el("div", "callout n-" + kind[0]);
+  const h = el("div", "note-h");
+  h.innerHTML = icon(kind[1]);
+  h.append(el("span", "", title));
+  box.appendChild(h);
+  return box;
+}
+/* рамка из «> [!ВАЖНО] заголовок», из цитаты «> **Важно:** …» и из абзаца «**Важно:** …»: модель пишет по-разному, выглядит одинаково */
+function renderNotes(target) {
+  const clean = (s) => s.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+  $$("blockquote, p", target).forEach((n) => {
+    if (!target.contains(n) || n.closest("li, .callout, .code, table")) return;
+    const quote = n.tagName === "BLOCKQUOTE", p = quote ? n.firstElementChild : n;
+    if (!p || p.tagName !== "P" || (!quote && n.closest("blockquote"))) return;
+    const first = p.firstChild;
+    const m = quote && first && first.nodeType === 3 && /^\s*\[!([\p{L}]+)\][ \t]*(.*)$/u.exec(first.data);
+    let kind, title;
+    if (m) {
+      kind = noteKind(m[1]) || NOTES[4];
+      title = NOTE_RU[m[1].toLowerCase()] || m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+      first.data = m[2];
+      if (!first.data) { const br = first.nextSibling; first.remove(); if (br && br.tagName === "BR") br.remove(); }
+    } else {
+      // значок перед словом допускается: «⚠️ **Важно:** …»
+      const lead = first && first.nodeType === 3 && /^[^\p{L}\p{N}]*$/u.test(first.data) ? first : null;
+      const b = lead ? lead.nextSibling : first;
+      if (!b || b.tagName !== "STRONG") return;
+      const after = b.nextSibling, colon = /[:.!]\s*$/.test(b.textContent) || (after && after.nodeType === 3 && /^\s*[:—–-]/.test(after.data));
+      kind = noteKind(clean(b.textContent));
+      if (!kind || !colon) return;
+      if (!quote && p.textContent.trim().length <= b.textContent.trim().length + 2) return;  // просто подзаголовок над списком
+      title = clean(b.textContent);
+      if (lead) lead.remove();
+      if (after && after.nodeType === 3) after.data = after.data.replace(/^\s*[:—–-]?\s*/, "");
+      b.remove();
+      const br = p.firstChild; if (br && br.tagName === "BR") br.remove();
+      if (p.firstChild && p.firstChild.nodeType === 3) p.firstChild.data = p.firstChild.data.replace(/^\s*\p{L}/u, (c) => c.trim().toUpperCase());
+    }
+    const box = noteBox(kind, title), body = el("div", "note-b");
+    n.replaceWith(box);
+    body.append(...(quote ? [...n.childNodes] : [p]));
+    if (!p.textContent.trim() && !p.children.length) p.remove();
+    box.appendChild(body);
+  });
+}
+/* для копирования и вставки в другие места: без нашей разметки цвета, рамка — обычной цитатой */
+function plainMarks(text) {
+  return (text || "").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((s, i) => i % 2 ? s : s
+    .replace(new RegExp(TINT_RE.source.slice(1), "gi"), "$2")
+    .replace(/==(?![\s=])([^\n=]*[^\s=])==(?=$|[\s.,;:!?)»"*])/gm, "$1")
+    .replace(/^(\s*>\s*)\[!(\p{L}+)\]/gmu, (_, q, w) => `${q}**${NOTE_RU[w.toLowerCase()] || w[0].toUpperCase() + w.slice(1).toLowerCase()}**`)).join("");
+}
 function splitThink(content) {
   const m = (content || "").match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
   return m ? { think: m[1], text: content.slice(m[0].length) } : { think: "", text: content || "" };
@@ -274,7 +352,10 @@ function copyBtn(getText) {
   return b;
 }
 function renderMarkdown(target, text) {
-  target.innerHTML = DOMPurify.sanitize(marked.parse(text || ""));
+  // ответ ещё пишется: недописанную метку не показываем
+  text = (text || "").replace(/(^|\n)[ \t]*>[ \t]*\[!?[^\]\n]{0,20}$/, "$1").replace(TINT_TAIL, "$1");
+  target.innerHTML = DOMPurify.sanitize(marked.parse(text));
+  renderNotes(target);
   $$("pre", target).forEach((pre) => {
     const code = $("code", pre);
     const lang = ((code && code.className.match(/language-([^\s]+)/)) || [])[1] || "";
@@ -536,6 +617,7 @@ function guessTitle(text) {
 }
 function openDoc(text, m) {
   closeFiles();
+  text = plainMarks(text);  // в документе — обычный текст без цветных меток студии
   doc.text = text; doc.msgId = m.id; doc.comments = 0;
   $("#docTitle").value = guessTitle(text);
   const body = $("#docBody");
@@ -1465,7 +1547,7 @@ function fillAssistant(wrap, m, live = false) {
     if (!live && m.status !== "awaiting" && m.status !== "running") {
       const text = parts.filter((p) => p.type === "text").map((p) => p.text).join("\n\n");
       const acts = el("div", "actions");
-      if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(text, e.currentTarget)));
+      if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(plainMarks(text), e.currentTarget)));
       acts.appendChild(iconBtn("refresh", "Ответить заново", () => regenerate(wrap)));
       if (text && m.id) acts.appendChild(rateBtn(m, text));
       if (text) {
