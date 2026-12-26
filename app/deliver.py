@@ -31,6 +31,8 @@ def _sentences(text: str) -> list:
 def claims(text: str, strict: bool = False) -> str:
     """'archive' | 'file' | '' — утверждает ли модель, что уже отдала архив или файл.
     strict — для чатов без инструмента: только прямое «отдал/готов», чтобы не цепляться к советам «скачай архив с сайта»."""
+    if re.search(r"^`{3,}(?:doc|document|документ)\b", text or "", re.I | re.M):
+        return ""  # текст отдан документом прямо в ответе
     kind = ""
     for s in _sentences(text):
         if s.endswith("?") or NOT_CLAIM.search(s):

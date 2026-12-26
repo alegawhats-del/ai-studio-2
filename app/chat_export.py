@@ -38,6 +38,7 @@ def _args_line(args) -> str:
 
 def _plain(text: str) -> str:
     """Переписка для чтения вне студии: цветные метки [[green:…]] и ==маркер== убираем, рамка остаётся цитатой. Код не трогаем."""
+    text = re.sub(r"^(`{3,})(?:doc|document|документ)\b[ \t]*([^\n]*)\n(.*?)\n\1[ \t]*$", r"**\2**\n\n\3", text or "", flags=re.S | re.M | re.I)
     out = re.split(r"(```.*?(?:```|$)|`[^`\n]*`)", text or "", flags=re.S)
     for i in range(0, len(out), 2):
         s = re.sub(r"\[\[[a-zа-яё]+:([^\n]+?)\]\]", r"\1", out[i], flags=re.I)

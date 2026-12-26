@@ -115,6 +115,7 @@
           <span id="hint" class="hint"></span>
           <button id="ctxBtn" class="ctx" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100"/></svg><span id="ctxText"></span></button>
         </div>
+        <div id="quoteRow" class="quote-row"></div>
         <div id="attachRow" class="attach-row"></div>
         <textarea id="input" name="ap-message" rows="1" placeholder="Напиши сообщение" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other"></textarea>
         <div class="composer-bar">
@@ -161,6 +162,8 @@
 <aside id="doc" class="doc" aria-label="Документ" hidden>
   <header class="doc-head">
     <input id="docTitle" name="ap-doc-title" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other" class="doc-title" aria-label="Название документа" placeholder="Название документа">
+    <button id="docCopy" class="icon-btn" type="button" title="Скопировать текст" aria-label="Скопировать текст" data-icon="copy"></button>
+    <button id="docSave" class="icon-btn" type="button" title="Скачать файлом" aria-label="Скачать файлом" data-icon="download"></button>
     <button id="docPdf" class="btn btn-accent btn-sm" type="button"><span data-icon="download"></span><span>PDF</span></button>
     <button id="docClose" class="icon-btn" aria-label="Закрыть" data-icon="x"></button>
   </header>
@@ -169,7 +172,9 @@
 
 <!-- ответ на выделенный фрагмент -->
 <div id="selPop" class="selpop" hidden>
+  <div id="selKind" class="sel-kind"><button type="button" data-k="ask"><span data-icon="chat"></span>Вопрос</button><button type="button" data-k="edit"><span data-icon="edit"></span>Правка</button></div>
   <blockquote id="selQuote" class="selpop-quote"></blockquote>
+  <div id="selQuick" class="sel-quick"></div>
   <div class="selpop-row">
     <textarea id="selNote" name="ap-note" rows="1" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other" placeholder="Что сказать об этом фрагменте" aria-label="Комментарий к выделенному"></textarea>
     <button id="selAdd" class="icon-btn" type="button" title="В поле ввода (Enter)" aria-label="Добавить в поле ввода" data-icon="reply"></button>

@@ -261,6 +261,20 @@ function dialog({ text, ok = "Ок", danger = false, input = null, inputType = "
 /* ============ markdown ============ */
 marked.setOptions({ gfm: true, breaks: true });
 /* оформление ответов: ==маркер==, [[green:цветной текст]] и рамки > [!ВАЖНО]. Внутри кода ничего из этого не срабатывает */
+/* большой текст модель отдаёт блоком ````doc Название: в чате — карточка, сам текст — в панели сбоку */
+const DOC_LANG = /^(?:doc|document|документ)$/i, DOC_AUTO = 1800;
+let docSlots = null;  // пока рендерим сообщение: сюда складываются найденные документы
+marked.use({ renderer: { code(t) {
+  if (!docSlots) return false;
+  const [lang = "", ...rest] = (t.lang || "").trim().split(/\s+/);
+  const named = DOC_LANG.test(lang), kind = TEXT_BLOCKS[lang.toLowerCase()] || (/^(?:md|markdown)$/i.test(lang) ? "Документ" : "");
+  if (!named && !(kind && t.text.length > DOC_AUTO)) return false;
+  const h = (t.text.match(/^#{1,3}\s+(.+)$/m) || [])[1];
+  docSlots.push({ title: (named && rest.join(" ").replace(/^["«]|["»]$/g, "")) || (h || "").replace(/[*_`]/g, "").trim().slice(0, 120) || kind || "Документ",
+    text: t.text, named, writing: !/(?:^|\n)[ \t]*(?:`{3,}|~{3,})\s*$/.test(t.raw.replace(/^[^\n]*/, "")) });
+  return `<div data-docslot="${docSlots.length - 1}"></div>`;
+} } });
+const unwrapDocs = (text) => (text || "").replace(/^(`{3,})(?:doc|document|документ)(?:[ \t][^\n]*)?\n([\s\S]*?)\n\1[ \t]*$/gim, "$2");
 const TINTS = { red: "red", "красный": "red", amber: "amber", orange: "amber", yellow: "amber", "жёлтый": "amber", "желтый": "amber", "оранжевый": "amber",
   green: "green", "зелёный": "green", "зеленый": "green", blue: "blue", "синий": "blue", "голубой": "blue", violet: "violet", purple: "violet", "фиолетовый": "violet" };
 const TINT_RE = new RegExp(`^\\[\\[(${Object.keys(TINTS).join("|")}):([^\\n]+?)\\]\\]`, "i");
@@ -350,6 +364,55 @@ function copyBtn(getText) {
   b.innerHTML = icon("copy") + "<span>Копировать</span>";
   b.onclick = () => { copyText(getText()); b.classList.add("ok"); b.lastChild.textContent = "Скопировано"; setTimeout(() => { b.classList.remove("ok"); b.lastChild.textContent = "Копировать"; }, 1400); };
   return b;
+}
+function wordsLabel(text) {
+  const n = (text.match(/[\p{L}\p{N}]+/gu) || []).length, d = n % 10, h = n % 100;
+  return `${n.toLocaleString("ru")} ${d === 1 && h !== 11 ? "слово" : d > 1 && d < 5 && (h < 12 || h > 14) ? "слова" : "слов"}`;
+}
+function saveText(text, title) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" })), a = el("a");
+  a.href = url; a.download = `${(title || "Документ").replace(/[\\/:*?"<>|]/g, "_").slice(0, 100)}.md`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 20000);
+}
+function docCard(d, key) {
+  const box = el("div", "doc-card" + (d.writing && key.live ? " writing" : ""));
+  box.dataset.dockey = key.id;
+  const open = el("button", "doc-main"); open.type = "button";
+  open.innerHTML = `<span class="doc-ic">${icon("file")}</span>`;
+  const g = el("span", "doc-g");
+  g.append(el("b", "", d.title), el("span", "", (d.writing && key.live ? "Пишу… " : "") + wordsLabel(d.text)));
+  open.append(g, el("span", "doc-go", "Открыть"));
+  open.onclick = () => openDoc(d.text, { id: key.mid }, { title: d.title, key: key.id });
+  const acts = el("span", "doc-acts");
+  acts.append(iconBtn("copy", "Скопировать текст", (e) => copyText(plainMarks(d.text), e.currentTarget)), iconBtn("download", "Скачать файлом", () => saveText(plainMarks(d.text), d.title)));
+  box.append(open, acts);
+  return box;
+}
+/* сообщение чата: как обычный markdown, но документы уходят карточкой в панель сбоку. src — чьё сообщение, какой кусок, пишется ли сейчас */
+function renderMessage(target, text, src) {
+  docSlots = [];
+  let slots;
+  try { renderMarkdown(target, text); } finally { slots = docSlots; docSlots = null; }
+  $$("[data-docslot]", target).forEach((n) => {
+    const i = Number(n.dataset.docslot), d = slots[i];
+    if (!d) return n.remove();
+    const key = { id: `${src.mid || 0}:${src.part}:${i}`, mid: src.mid, live: src.live };
+    n.replaceWith(docCard(d, key));
+    // модель переписывает документ, который сейчас открыт: показываем новую версию на том же месте
+    if (src.live && d.named && doc.key && doc.key !== key.id && !$("#doc").hidden && !doc.auto.has(key.id) && $("#docTitle").value.trim() === d.title) { doc.key = key.id; doc.auto.add(key.id); }
+    if (doc.key === key.id) syncDoc(d, src.live);
+    else if (src.live && d.named && d.writing && !doc.auto.has(key.id)) {
+      doc.auto.add(key.id);  // на широком экране открываем сами, один раз: закрыл — больше не лезем
+      if (innerWidth >= 1100 && $("#doc").hidden && !$("#files").classList.contains("open") && !document.body.classList.contains("work-open")) openDoc(d.text, { id: src.mid }, { title: d.title, key: key.id });
+    }
+  });
+  if (!src.live && !slots.length && text.length > 4000) {
+    const b = el("button", "long-hint"); b.type = "button";
+    b.innerHTML = icon("file") + "<span>Длинный ответ. Читать в панели сбоку</span>";
+    b.onclick = () => openDoc(text, { id: src.mid });
+    target.prepend(b);
+  }
 }
 function renderMarkdown(target, text) {
   // ответ ещё пишется: недописанную метку не показываем
@@ -608,30 +671,52 @@ async function renderJournal(body, used, ctx, pct) {
 }
 
 /* ============ документ: предпросмотр, PDF и комментарии ============ */
-const doc = { text: "", msgId: null, sel: "", range: null, comments: 0 };
+const doc = { text: "", msgId: null, sel: "", range: null, comments: 0, key: "", path: "", auto: new Set(), drawn: 0 };
 function guessTitle(text) {
   const h = (text.match(/^#{1,3}\s+(.+)$/m) || [])[1];
   if (h) return h.replace(/[*_`]/g, "").trim().slice(0, 120);
   const c = state.chats.find((x) => x.id === state.chatId);
   return c && c.title !== "Новый чат" ? c.title : "Документ";
 }
-function openDoc(text, m) {
-  closeFiles();
-  text = plainMarks(text);  // в документе — обычный текст без цветных меток студии
-  doc.text = text; doc.msgId = m.id; doc.comments = 0;
-  $("#docTitle").value = guessTitle(text);
-  const body = $("#docBody");
-  renderMarkdown(body, text.replace(/^#{1,3}\s+.+\n+/, (h) => (guessTitle(text) === h.replace(/^#+\s+/, "").replace(/[*_`]/g, "").trim() ? "" : h)));
+function drawDoc() {
+  const body = $("#docBody"), text = doc.text, title = $("#docTitle").value;
+  renderMarkdown(body, text.replace(/^#{1,3}\s+.+\n+/, (h) => (title === h.replace(/^#+\s+/, "").replace(/[*_`]/g, "").trim() ? "" : h)));
   $$(".copy-btn", body).forEach((b) => b.remove());
+  doc.drawn = performance.now();
+}
+/* opt: title — название, key — документ из сообщения (обновляется, пока модель пишет), path — файл рабочей папки */
+function openDoc(text, m, opt = {}) {
+  closeFiles();
+  text = plainMarks(unwrapDocs(text));  // в документе — обычный текст без цветных меток студии
+  doc.text = text; doc.msgId = m.id; doc.comments = 0; doc.key = opt.key || ""; doc.path = opt.path || "";
+  $("#docTitle").value = opt.title || guessTitle(text);
+  drawDoc();
   hideCmt();
   $("#doc").hidden = false;
   document.body.classList.add("doc-open");
   requestAnimationFrame(() => $("#doc").classList.add("open"));
   $("#docScroll").scrollTop = 0;
 }
+/* модель дописывает открытый документ: обновляем на месте, не сбивая прокрутку и выделение */
+function syncDoc(d, live) {
+  if ($("#doc").hidden) return;
+  const text = plainMarks(d.text);
+  if (text === doc.text) return;
+  const s = window.getSelection();
+  const busy = !$("#selPop").hidden || (s && !s.isCollapsed && $("#docBody").contains(s.anchorNode));
+  if (live && (busy || performance.now() - doc.drawn < 350)) return;
+  const sc = $("#docScroll"), stick = live && sc.scrollTop > 40 && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160, top = sc.scrollTop;
+  doc.text = text;
+  if (live) $("#docTitle").value = d.title;
+  drawDoc();
+  sc.scrollTop = stick ? sc.scrollHeight : top;
+}
+$("#docCopy").onclick = (e) => copyText(doc.text, e.currentTarget);
+$("#docSave").onclick = () => (doc.path ? window.open(rawUrl(doc.path, true), "_self") : saveText(doc.text, $("#docTitle").value.trim()));
 function closeDoc() {
   const d = $("#doc");
   d.classList.remove("open");
+  doc.key = "";
   document.body.classList.remove("doc-open");
   hideCmt();
   setTimeout(() => { if (!d.classList.contains("open")) d.hidden = true; }, 300);
@@ -653,14 +738,30 @@ $("#docPdf").onclick = async () => {
 };
 function hideCmt() { hideSelPop(true); }
 
-/* ответ на выделенный фрагмент: в сообщениях чата и в документе */
-const sel = { text: "", range: null, inDoc: false };
+/* вопрос или правка к выделенному фрагменту: в сообщениях чата, в документе и в файле из панели «Файлы».
+   Фрагменты ложатся карточками над полем ввода, их может быть несколько; в сообщении модель видит, что это, откуда и что с этим сделать */
+const QK = {
+  ask: { tag: "ВОПРОС", label: "Вопрос", ic: "chat", ph: "Что спросить об этом фрагменте", quick: ["Объясни проще", "Почему так?", "Приведи пример"] },
+  edit: { tag: "ПРАВКА", label: "Правка", ic: "edit", ph: "Что изменить в этом фрагменте", quick: ["Сократи", "Перепиши лучше", "Исправь ошибки"] },
+};
+const QTAG_RE = /^>\s*\[!(ВОПРОС|ПРАВКА)\]\s*(.*)$/i;
+state.quotes = [];
+const sel = { text: "", range: null, inDoc: false, src: "", kind: "ask" };
 function hideSelPop(force) {
   const p = $("#selPop");
   if (!force && (document.activeElement === $("#selNote") || $("#selNote").value.trim())) return;
   p.hidden = true;
   $("#selNote").value = "";
   $("#selNote").style.height = "";
+}
+function setSelKind(kind) {
+  sel.kind = kind;
+  const k = QK[kind];
+  $$("#selKind button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.k === kind));
+  $("#selPop").dataset.kind = kind;
+  $("#selNote").placeholder = k.ph;
+  const q = $("#selQuick"); q.innerHTML = "";
+  for (const t of k.quick) { const b = el("button", "", t); b.type = "button"; b.onclick = () => { $("#selNote").value = t; addQuote(false); }; q.appendChild(b); }
 }
 function selectionSource() {
   const s = window.getSelection();
@@ -669,16 +770,26 @@ function selectionSource() {
   const node = r.commonAncestorContainer.nodeType === 1 ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
   if (!node) return null;
   const inDoc = !$("#doc").hidden && $("#docBody").contains(node);
-  const inMsg = !!node.closest("#thread .msg") && !node.closest(".actions, .approve, .edit-box, .quick, textarea, input");
+  const pre = node.closest("#filesBody.preview pre");
+  const msg = node.closest("#thread .msg");
+  const inMsg = !!msg && !node.closest(".actions, .approve, .edit-box, .quick, .doc-card, textarea, input");
   const text = s.toString().trim();
-  if (!(inDoc || inMsg) || text.length < 2) return null;
-  return { text, range: r.cloneRange(), inDoc, rect: r.getBoundingClientRect() };
+  if (!(inDoc || inMsg || pre) || text.length < 2) return null;
+  let src = "";
+  if (inDoc) src = doc.path ? `файл ${doc.path}` : `документ «${$("#docTitle").value.trim() || "Документ"}»`;
+  else if (pre) {
+    const b = document.createRange(); b.selectNodeContents(pre); b.setEnd(r.startContainer, r.startOffset);
+    const from = b.toString().split("\n").length, to = from + s.toString().replace(/\n+$/, "").split("\n").length - 1;
+    src = `файл ${$("#filesTitle").textContent}, ${from === to ? `строка ${from}` : `строки ${from}–${to}`}`;
+  } else src = msg.classList.contains("user") ? "моё сообщение" : "твой ответ";
+  return { text, range: r.cloneRange(), inDoc, src, area: inDoc || pre ? "edit" : "ask", rect: r.getBoundingClientRect() };
 }
 function showSelPop() {
   const src = selectionSource();
   const p = $("#selPop");
   if (!src) return hideSelPop(false);
   if (document.activeElement === $("#selNote")) return;
+  if (p.hidden) setSelKind(src.area);  // в документе и файле чаще правят, в чате чаще спрашивают
   Object.assign(sel, src);
   $("#selQuote").textContent = src.text.length > 160 ? src.text.slice(0, 160) + "…" : src.text;
   p.hidden = false;
@@ -688,37 +799,76 @@ function showSelPop() {
   let top = r.top - h - 10;
   if (top < 8) top = Math.min(innerHeight - h - 8, r.bottom + 10);
   p.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
-  p.style.top = top + "px";
+  p.style.top = Math.max(8, top) + "px";
 }
 let selTimer = 0;
 document.addEventListener("selectionchange", () => { clearTimeout(selTimer); selTimer = setTimeout(showSelPop, coarse ? 350 : 120); });
-document.addEventListener("mousedown", (e) => { if (!e.target.closest("#selPop")) hideSelPop(true); });
+document.addEventListener("mousedown", (e) => { if (!e.target.closest("#selPop")) hideSelPop(true); else if (e.target.closest("button")) e.preventDefault(); });
 $("#scroller").addEventListener("scroll", () => { if (!coarse && !$("#selPop").hidden && document.activeElement !== $("#selNote")) showSelPop(); }, { passive: true });
-function selComment(sendNow) {
+const clipQuote = (t) => (t.length > 4000 ? t.slice(0, 2600) + "\n…\n" + t.slice(-1300) : t);
+function quotesText(list) {
+  return list.map((q) => `> [!${QK[q.kind].tag}] ${q.src}\n` + clipQuote(q.text).split("\n").map((l) => ("> " + l).trimEnd()).join("\n") + (q.note ? "\n\n" + q.note : "")).join("\n\n");
+}
+function addQuote(sendNow) {
   if (!sel.text) return;
-  const q = sel.text.length > 400 ? sel.text.slice(0, 400) + "…" : sel.text;
   const note = $("#selNote").value.trim();
-  const txt = q.split("\n").map((l) => "> " + l).join("\n") + (note ? "\n" + note : "");
   if (state.mode !== "text") setMode("text");
-  input.value = (input.value.trim() ? input.value.replace(/\s+$/, "") + "\n\n" : "") + txt + (note ? "" : "\n");
-  autosize();
+  state.quotes.push({ kind: sel.kind, src: sel.src, text: sel.text, note });
   if (sel.inDoc && sel.range) { try { const mk = el("mark", "cmt"); mk.title = note; sel.range.surroundContents(mk); } catch (_) {} doc.comments++; }
   window.getSelection().removeAllRanges();
   hideSelPop(true);
-  if (sendNow && note) {
-    return send();  // пока модель отвечает, send сам поставит в очередь
+  renderQuotes();
+  if (sendNow && note) return send();  // пока модель отвечает, send сам поставит в очередь
+  if (!note) input.focus();
+}
+function renderQuotes() {
+  const row = $("#quoteRow");
+  row.innerHTML = "";
+  state.quotes.forEach((q, i) => {
+    const c = quoteCard(q.kind, q.src, q.text, q.note);
+    c.appendChild(iconBtn("x", "Убрать фрагмент", () => { state.quotes.splice(i, 1); renderQuotes(); }, "icon-btn q-x"));
+    row.appendChild(c);
+  });
+  updateSendBtn();
+  saveDraft();
+}
+function quoteCard(kind, src, text, note) {
+  const k = QK[kind], c = el("div", "q-card q-" + kind), h = el("div", "q-h");
+  h.innerHTML = icon(k ? k.ic : "reply");
+  h.append(el("b", "", k ? k.label : "Фрагмент"), el("span", "", src === "твой ответ" ? "ответ в чате" : src || ""));
+  const t = el("div", "q-t", text);
+  t.onclick = () => t.classList.toggle("all");
+  c.append(h, t);
+  if (note) c.appendChild(el("div", "q-n", note));
+  return c;
+}
+/* сообщение пользователя: фрагменты — карточками, остальное обычным текстом */
+function fillQuoted(box, content) {
+  const lines = (content || "").split("\n");
+  if (!lines.some((l) => /^>/.test(l))) { box.textContent = content || ""; return box; }
+  let plain = [], i = 0;
+  const flush = () => { const t = plain.join("\n").replace(/^\n+|\s+$/g, ""); if (t) box.appendChild(el("div", "q-text", t)); plain = []; };
+  while (i < lines.length) {
+    if (!/^>/.test(lines[i])) { plain.push(lines[i++]); continue; }
+    flush();
+    const m = QTAG_RE.exec(lines[i]), body = [];
+    if (m) i++;
+    while (i < lines.length && /^>/.test(lines[i]) && !QTAG_RE.test(lines[i])) body.push(lines[i++].replace(/^> ?/, ""));
+    box.appendChild(quoteCard(m ? (m[1].toUpperCase() === "ПРАВКА" ? "edit" : "ask") : "none", m ? m[2] : "", body.join("\n")));
   }
-  if (!note) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
-  else toast("Добавлено в поле ввода");
+  flush();
+  box.classList.add("has-q");
+  return box;
 }
 $("#selNote").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px"; });
 $("#selNote").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); selComment(true); }
-  else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); selComment(false); }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addQuote(true); }
+  else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); addQuote(false); }
   else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); hideSelPop(true); }
 });
-$("#selAdd").onclick = () => selComment(false);
-$("#selSend").onclick = () => selComment(true);
+$$("#selKind button").forEach((b) => (b.onclick = () => setSelKind(b.dataset.k)));
+$("#selAdd").onclick = () => addQuote(false);
+$("#selSend").onclick = () => { if ($("#selNote").value.trim()) addQuote(true); else $("#selNote").focus(); };
 
 /* ============ тема ============ */
 function applyTheme(t) {
@@ -765,7 +915,7 @@ function setQueue(items, busy) {
   bar.appendChild(head);
   state.queue.forEach((q, i) => {
     const row = el("div", "queue-item");
-    const t = el("span", "qt", (q.mode !== "text" ? ({ image: "Фото: ", video: "Видео: " }[q.mode] || "") : "") + (q.content || "без текста") + (q.files ? ` · файлов: ${q.files}` : ""));
+    const t = el("span", "qt", (q.mode !== "text" ? ({ image: "Фото: ", video: "Видео: " }[q.mode] || "") : "") + ((q.content || "").replace(/^>\s*\[!(\p{L}+)\].*\n(?:>.*\n?)+/gmu, (_, w) => w[0] + w.slice(1).toLowerCase() + " к фрагменту. ").trim() || "без текста") + (q.files ? ` · файлов: ${q.files}` : ""));
     const x = iconBtn("x", "Убрать из очереди", async () => {
       try { const r = await api(`/api/chats/${state.chatId}/queue/${i}`, { method: "DELETE" }); setQueue(r.queue); } catch (e) { toast(e.message, true); }
     });
@@ -789,7 +939,7 @@ function showPendingNote(chatId, text) {
   const got = (wrap._msg && wrap._msg.parts || []).some((p) => p.type === "user_note" && Date.now() / 1000 - (p.t || 0) < 5 && (p.text || "").startsWith(text));
   if (got) return;
   const n = el("div", "part user-note pending");
-  n.append(el("div", "un-label", "Отправлено. Если модель сейчас пишет файл или выполняет команду, ответит сразу после"), el("div", "un-text", text));
+  n.append(el("div", "un-label", "Отправлено. Если модель сейчас пишет файл или выполняет команду, ответит сразу после"), fillQuoted(el("div", "un-text"), text));
   wrap.insertBefore(n, $(":scope > .live-status", wrap));
   scrollBottom(true);
 }
@@ -1454,7 +1604,7 @@ function renderUser(m) {
     }
     wrap.appendChild(th);
   }
-  if (m.content) wrap.appendChild(el("div", "bubble", m.content));
+  if (m.content) wrap.appendChild(fillQuoted(el("div", "bubble"), m.content));
   const acts = el("div", "actions");
   if (m.content) acts.appendChild(iconBtn("copy", "Скопировать запрос", (e) => copyText(m.content, e.currentTarget)));
   acts.appendChild(iconBtn("edit", "Изменить и отправить заново", () => startEdit(wrap)));
@@ -1547,14 +1697,14 @@ function fillAssistant(wrap, m, live = false) {
     if (!live && m.status !== "awaiting" && m.status !== "running") {
       const text = parts.filter((p) => p.type === "text").map((p) => p.text).join("\n\n");
       const acts = el("div", "actions");
-      if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(plainMarks(text), e.currentTarget)));
+      if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(plainMarks(unwrapDocs(text)), e.currentTarget)));
       acts.appendChild(iconBtn("refresh", "Ответить заново", () => regenerate(wrap)));
       if (text && m.id) acts.appendChild(rateBtn(m, text));
       if (text) {
-        const big = text.length > 1200 || /^#{1,3} |^\|.*\|$/m.test(text);
+        const big = unwrapDocs(text) === text && (text.length > 1200 || /^#{1,3} |^\|.*\|$/m.test(text));
         if (big) {
           const d = el("button", "btn btn-ghost btn-sm doc-offer");
-          d.innerHTML = icon("file") + "<span>Оформить в PDF</span>";
+          d.innerHTML = icon("file") + "<span>Открыть в панели</span>";
           d.onclick = () => openDoc(text, m);
           acts.appendChild(d);
         } else acts.appendChild(iconBtn("file", "Оформить документом", () => openDoc(text, m)));
@@ -1699,12 +1849,12 @@ function renderPart(p, i, m, live) {
   }
   if (p.type === "user_note") {
     const n = el("div", "part user-note");
-    n.append(el("div", "un-label", "Ты дописал во время ответа"), el("div", "un-text", p.text || ""));
+    n.append(el("div", "un-label", "Ты дописал во время ответа"), fillQuoted(el("div", "un-text"), p.text));
     return n;
   }
   if (p.type === "text") {
     const md = el("div", "part md" + (live ? " caret" : "") + (p.role ? " role-" + p.role : ""));
-    renderMarkdown(md, splitThink(p.text).text);
+    renderMessage(md, splitThink(p.text).text, { mid: m && m.id, part: i, live });
     return md;
   }
   // tool
@@ -1869,7 +2019,7 @@ function poll(mid) {
 /* ----- поток ответа ----- */
 function updateSendBtn() {
   const s = $("#sendBtn");
-  const queue = state.busy && input.value.trim();
+  const queue = state.busy && (input.value.trim() || state.quotes.length);
   s.classList.toggle("queue-mode", !!queue);
   s.innerHTML = icon(queue ? "plus" : state.busy ? "stop" : "up");
   s.title = queue ? "Поставить в очередь (Enter)" : state.busy ? "Остановить" : "Отправить";
@@ -1936,7 +2086,7 @@ async function consumeStream(resp, ctx = {}) {
         // длинный ответ: разбор markdown целиком на каждом кадре грузит вкладку, поэтому не чаще 5 раз в секунду
         if (p.text.length > 12000 && now - lastMd < 200) continue;
         lastMd = now;
-        renderMarkdown(node, splitThink(p.text).text); node.classList.add("caret");
+        renderMessage(node, splitThink(p.text).text, { mid: msg.id, part: i, live: true }); node.classList.add("caret");
       } else if (p.type === "reasoning") {
         const b = $(".think-body", node);
         const stick = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
@@ -2554,13 +2704,18 @@ let draftTimer = 0, draftFor = null; // draftFor — чей черновик с�
 function saveDraft() {
   clearTimeout(draftTimer);
   if (!draftFor) return;
-  try { if (input.value.trim()) localStorage.setItem(draftFor, input.value); else localStorage.removeItem(draftFor); } catch (_) {}
+  try { if (input.value.trim()) localStorage.setItem(draftFor, input.value); else localStorage.removeItem(draftFor);
+    if (state.quotes.length) localStorage.setItem(draftFor + ":q", JSON.stringify(state.quotes)); else localStorage.removeItem(draftFor + ":q"); } catch (_) {}
 }
 function restoreDraft() {
   let v = "";
   draftFor = draftKey();
   try { v = localStorage.getItem(draftFor) || ""; } catch (_) {}
   input.value = v;
+  let q = [];
+  try { q = JSON.parse(localStorage.getItem(draftFor + ":q") || "[]").filter((x) => x && QK[x.kind] && x.text); } catch (_) {}
+  state.quotes = q;
+  renderQuotes();
   autosize();
   updateSendBtn();
 }
@@ -2575,7 +2730,7 @@ input.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   // Enter отправляет (или ставит в очередь), Shift+Enter — новая строка. На телефоне Enter — новая строка, Ctrl+Enter — отправить
   // пока модель отвечает: Ctrl/Cmd+Enter — отправить вне очереди, сразу
-  if (state.busy && (e.ctrlKey || e.metaKey) && (input.value.trim() || state.attachments.length)) { e.preventDefault(); send(true); return; }
+  if (state.busy && (e.ctrlKey || e.metaKey) && (input.value.trim() || state.quotes.length || state.attachments.length)) { e.preventDefault(); send(true); return; }
   if ((!e.shiftKey && !coarse) || e.ctrlKey || e.metaKey) { e.preventDefault(); onSendClick(); }
 });
 
@@ -2693,13 +2848,15 @@ async function ensureChat() {
   renderChats();
   return c.id;
 }
-function onSendClick() { if (state.busy && !input.value.trim() && !state.attachments.length) stopReply(); else send(); }
+function onSendClick() { if (state.busy && !input.value.trim() && !state.attachments.length && !state.quotes.length) stopReply(); else send(); }
 $("#sendBtn").onclick = onSendClick;
 
 async function send(now = false) {
   if (state.attachments.some((a) => a.loading)) return toast("Файл ещё загружается");
   setTimeout(maybeAskNotify, 1500);
-  const content = input.value.trim();
+  const typed = input.value.trim(), quotes = state.mode === "text" ? state.quotes : [];
+  if (quotes.length && !typed && !quotes.some((q) => q.note)) { input.focus(); return toast("Напиши, что сделать с фрагментом"); }
+  const content = [quotesText(quotes), typed].filter(Boolean).join("\n\n");
   const attachments = state.attachments.filter((a) => a.id).map((a) => a.id);
   const mode = state.mode;
   if (!content && !(mode === "text" && attachments.length)) return input.focus();
@@ -2714,7 +2871,7 @@ async function send(now = false) {
   const enqueue = async () => {
     try {
       const r = await api(`/api/chats/${chatId}/queue`, { json: { mode, content, attachments, options } });
-      input.value = ""; autosize(); try { localStorage.removeItem(draftKey(null)); } catch (_) {} draftFor = draftKey(chatId); saveDraft();
+      input.value = ""; autosize(); try { localStorage.removeItem(draftKey(null)); } catch (_) {} draftFor = draftKey(chatId); state.quotes = []; renderQuotes();
       state.attachments = []; renderAttachments(); updateSendBtn();
       state.repoDirty = false; state.pendingRepo = "";
       setQueue(r.queue);
@@ -2727,18 +2884,20 @@ async function send(now = false) {
   if (state.busy || (chat && (chat.busy || chat.queued)) || (state.queue && state.queue.length)) return enqueue();
   input.value = ""; autosize();
   try { localStorage.removeItem(draftKey(chatId)); localStorage.removeItem(draftKey(null)); } catch (_) {}
+  try { localStorage.removeItem(draftKey(null) + ":q"); } catch (_) {}
   draftFor = draftKey(chatId);
+  if (quotes.length) { state.quotes = []; renderQuotes(); }
   state.attachments = []; renderAttachments();
   state.repoDirty = false; state.pendingRepo = "";
   const res = await runReply((signal) => fetch(`/api/chats/${chatId}/send`, postJSON({ mode, content, attachments, options }, signal)), { quiet409: true });
   if (res && res.busy) {
     // сервер уже отвечает в этом чате (страница ещё не успела об этом узнать): ставим в очередь вместо ошибки
-    input.value = content; state.attachments = keep;
+    input.value = typed; state.quotes = quotes; state.attachments = keep;
     await enqueue();
     setTimeout(() => { if (state.chatId === chatId && !state.busy) openChat(chatId); }, 400);
     return;
   }
-  if (res && res.failed) { input.value = content; autosize(); saveDraft(); state.attachments = keep; renderAttachments(); return; }
+  if (res && res.failed) { input.value = typed; state.quotes = quotes; renderQuotes(); autosize(); saveDraft(); state.attachments = keep; renderAttachments(); return; }
   loadChats().then(() => { const c = state.chats.find((x) => x.id === chatId); if (c && state.chatId === chatId) $("#chatTitle").textContent = c.title; renderProjChip(); });
   if (state.projectId) loadProjects();
   loadPlan();
@@ -2989,12 +3148,14 @@ function fmtWhen(ts) {
 }
 let lastFiles = [];
 window.addEventListener("filesort", () => { if ($("#filesBack").hidden && $("#files").classList.contains("open")) renderFileList(lastFiles); });
+let filesView = 0;  // что показывает панель сейчас: список, пришедший позже открытия файла, не должен его затирать
 async function loadFiles() {
+  const view = ++filesView;
   $("#filesBack").hidden = true;
   $("#fileDownload").hidden = true;
   $("#filesTitle").textContent = "Файлы чата";
   if (!state.chatId) return renderFileList([]);
-  try { renderFileList(await api(`/api/chats/${state.chatId}/files`)); } catch (e) { toast(e.message, true); }
+  try { const list = await api(`/api/chats/${state.chatId}/files`); if (view === filesView) renderFileList(list); } catch (e) { toast(e.message, true); }
 }
 function rawUrl(path, download) { return `/api/chats/${state.chatId}/files/raw?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`; }
 function allowRow() {
@@ -3048,6 +3209,14 @@ function renderFileList(files) {
   }
 }
 async function previewFile(path) {
+  filesView++;
+  if (/\.(?:md|markdown|txt)$/i.test(path)) {
+    try {
+      const r = await fetch(rawUrl(path), { credentials: "same-origin" });
+      const text = r.ok ? await r.text() : "";
+      if (text && text.length < 300000) return openDoc(text, {}, { title: path.split("/").pop(), path });
+    } catch (_) {}
+  }
   const body = $("#filesBody");
   $("#filesBack").hidden = false;
   $("#filesTitle").textContent = path;

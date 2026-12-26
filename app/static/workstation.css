@@ -372,3 +372,46 @@ html[data-theme="light"] { --t-red: #B3261E; --t-amber: #855300; --t-green: #116
 .md li::marker { color: color-mix(in srgb, var(--arch) 75%, var(--muted)); }
 .md ol > li::marker { font-weight: 600; }
 .md .note-b:empty { display: none; }
+
+/* документ из ответа: карточка в чате, текст в панели сбоку */
+.doc-card { display: flex; align-items: center; gap: 4px; margin: 4px 0 14px; padding-right: 8px; border: 1px solid color-mix(in srgb, var(--t-blue) 34%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--t-blue) 7%, var(--panel)); }
+.doc-card:hover { border-color: var(--t-blue); }
+.doc-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 10px 12px 14px; font: inherit; color: var(--text); text-align: left; background: none; border: 0; cursor: pointer; }
+.doc-ic { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px; color: var(--t-blue); background: color-mix(in srgb, var(--t-blue) 15%, transparent); }
+.doc-g { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.doc-g b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.doc-g span { font-size: 13px; color: var(--muted); }
+.doc-go { flex: none; font-size: 13.5px; font-weight: 600; color: var(--t-blue); }
+.doc-acts { flex: none; display: flex; }
+.doc-card.writing .doc-ic { animation: doc-pulse 1.4s ease-in-out infinite; }
+@keyframes doc-pulse { 50% { opacity: .45; } }
+.long-hint { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 7px 12px; font: 500 13.5px var(--sans); color: var(--t-blue); background: color-mix(in srgb, var(--t-blue) 9%, transparent); border: 1px solid color-mix(in srgb, var(--t-blue) 30%, transparent); border-radius: 9px; cursor: pointer; }
+.long-hint .ico { width: 16px; height: 16px; }
+@media (max-width: 480px) { .doc-go { display: none; } }
+@media (prefers-reduced-motion: reduce) { .doc-card.writing .doc-ic { animation: none; } }
+/* выделенный фрагмент: вопрос или правка */
+.selpop { width: min(400px, calc(100vw - 16px)); }
+.selpop.docked { width: auto; }
+.q-ask, .selpop[data-kind="ask"] { --tone: var(--t-blue); } .q-edit, .selpop[data-kind="edit"] { --tone: var(--t-amber); } .q-none { --tone: var(--muted); }
+.selpop-quote { border-left-color: var(--tone); }
+.sel-kind { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 10px; background: var(--lacquer); }
+.sel-kind button { display: flex; align-items: center; justify-content: center; gap: 7px; height: 32px; font: 500 13.5px var(--sans); color: var(--muted); background: none; border: 0; border-radius: 8px; cursor: pointer; }
+.sel-kind button[aria-pressed="true"] { color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, var(--panel)); }
+.sel-kind .ico { width: 15px; height: 15px; }
+.sel-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.sel-quick button { height: 30px; padding: 0 11px; font: 500 13px var(--sans); color: var(--text-2); background: var(--raised); border: 1px solid var(--line); border-radius: 15px; cursor: pointer; }
+.sel-quick button:hover { color: var(--text); border-color: var(--tone); }
+.quote-row { display: grid; gap: 6px; max-height: 32vh; overflow: auto; padding: 8px 4px 2px; }
+.quote-row:empty { display: none; }
+.q-card { position: relative; min-width: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--line)); border-left: 3px solid var(--tone); border-radius: 10px; background: color-mix(in srgb, var(--tone) 7%, var(--panel)); white-space: normal; }
+.q-h { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; color: var(--tone); }
+.q-h b { flex: none; font-weight: 600; } .q-h .ico { width: 14px; height: 14px; flex: none; }
+.q-h span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.q-t { margin-top: 3px; font-size: 13.5px; line-height: 1.45; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.q-t.all { display: block; }
+.quote-row .q-t { -webkit-line-clamp: 2; }
+.q-n { margin-top: 5px; font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
+.quote-row .q-h { padding-right: 30px; }
+.q-x { position: absolute; top: 3px; right: 4px; width: 28px; height: 28px; } .q-x .ico { width: 14px; height: 14px; }
+.has-q { display: grid; gap: 8px; white-space: normal; }
+.has-q .q-text { white-space: pre-wrap; }
