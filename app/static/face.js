@@ -41,7 +41,8 @@
   const COLORS = { idle: [60, 202, 255], architect: [167, 139, 250], agent: [198, 242, 78], angry: [255, 90, 110] };
 
   const faces = [];
-  const live = { shown: "idle", role: null, speech: 0, mouth: 0, wave: 0, thinking: false, blink: [1, 1], ex: 0, ey: 0 };
+  const live = { users: 0, /* сколько объёмных лиц берут отсюда мимику */ shown: "idle", role: null, speech: 0, mouth: 0, wave: 0, thinking: false, blink: [1, 1], ex: 0, ey: 0 };
+  let voiceLevel = null;  // громкость озвучки 0..1: рот двигается под настоящий звук; null — как обычно, под поток текста
   const clone = (e) => ({ lb: [...e.lb], rb: [...e.rb], m: [...e.m], sy: [...e.sy], gx: e.gx, gy: e.gy });
   let cur = clone(E.idle), from = clone(E.idle), to = clone(E.idle), t0 = 0, dur = 1;
   let held = "idle", shown = "idle", pulseTimer = 0, roleName = null, roleTimer = 0;
@@ -216,7 +217,7 @@
   function frame(now) {
     requestAnimationFrame(frame);
     for (let i = faces.length - 1; i >= 0; i--) if (!faces[i].svg.isConnected) faces.splice(i, 1);  // лицо убрали со страницы
-    if (!faces.length || document.hidden) { last = now; return; }
+    if ((!faces.length && !live.users) || document.hidden) { last = now; return; }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     const t = now / 1000;
@@ -266,7 +267,8 @@
     speech *= Math.pow(0.12, dt);
     if (shown === "talk" && speech < 0.06 && !pulseTimer) go(held, 260);
     if (now > mouthNext) { mouthTarget = speech * rnd(0.25, 1); mouthNext = now + rnd(70, 150); }
-    mouthT = mix(mouthT, mouthTarget, 1 - Math.pow(0.0001, dt));
+    mouthT = mix(mouthT, voiceLevel === null ? mouthTarget : voiceLevel, 1 - Math.pow(voiceLevel === null ? 0.0001 : 1e-9, dt));
+    if (voiceLevel !== null) speech = Math.max(speech, voiceLevel * 0.7);
     const open = reduce ? 0 : mouthT * 11;
 
     // мысль
@@ -346,6 +348,7 @@
 
   window.Face = {
     mount, set, pulse, feed, react, role, live,
+    voice(level) { voiceLevel = level; },
     get state() { return held; },
     get roleName() { return roleName; },
   };

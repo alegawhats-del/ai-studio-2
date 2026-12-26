@@ -304,12 +304,14 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
     function destroy() {
       if (dead) return;
       dead = true;
+      if (window.Face) Face.live.users--;
       cancelAnimationFrame(raf);
       canvas.remove();
       if (sky) sky.remove();
       const x = gl.getExtension("WEBGL_lose_context");
       if (x) x.loseContext();
     }
+    if (window.Face) Face.live.users++;
     raf = requestAnimationFrame(frame);
     return { canvas, burst: (n = 1) => { burst = Math.max(burst, n); }, destroy };
   }

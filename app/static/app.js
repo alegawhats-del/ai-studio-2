@@ -79,6 +79,10 @@ function newTab(hash) {
 }
 
 const ICONS = {
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>',
+  micoff: '<path d="M9 9v2a3 3 0 0 0 5 2.2M15 10V6a3 3 0 0 0-5.7-1.3M5.5 11.5a6.5 6.5 0 0 0 10.6 5M18.5 11.5a6.6 6.6 0 0 1-.6 2.7M12 18v3M4 4l16 16"/>',
+  wave: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
+  volume: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/>',
   pin: '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/>',
   plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>',
@@ -1562,7 +1566,8 @@ function optionsTag(m) {
   const o = m.options || {}, parts = [];
   if (m.mode === "text") {
     if (o.agent) parts.push("агент");
-    if (o.think) parts.push({ fast: "быстро", deep: "глубокое мышление", steps: "пошагово" }[o.think] || "");
+    if (o.voice) parts.push("голосом");
+    if (o.think && !o.voice) parts.push({ fast: "быстро", deep: "глубокое мышление", steps: "пошагово" }[o.think] || "");
     if (o.style) parts.push({ brief: "коротко", detailed: "подробно", formal: "деловой", friendly: "дружелюбный" }[o.style] || "");
     if (!parts.length) return null;
   } else {
@@ -1698,6 +1703,7 @@ function fillAssistant(wrap, m, live = false) {
       const text = parts.filter((p) => p.type === "text").map((p) => p.text).join("\n\n");
       const acts = el("div", "actions");
       if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(plainMarks(unwrapDocs(text)), e.currentTarget)));
+      if (text && window.Voice) acts.appendChild(iconBtn("volume", "Прочитать вслух", (e) => Voice.read(unwrapDocs(text), e.currentTarget)));
       acts.appendChild(iconBtn("refresh", "Ответить заново", () => regenerate(wrap)));
       if (text && m.id) acts.appendChild(rateBtn(m, text));
       if (text) {
@@ -2142,10 +2148,12 @@ async function consumeStream(resp, ctx = {}) {
       } else if (ev.type === "part") {
         setPart(ev.index, ev.part);
         faceForPart(ev.part);
+        if (window.Voice) Voice.onPart(ev.part);
       } else if (ev.type === "delta") {
         const p = msg.parts[ev.index];
         if (p) { p.text = (p.text || "") + ev.text; dirty.add(ev.index); if (!raf) raf = requestAnimationFrame(draw); bumpUsage(ev.text.length); }
-        if (p && window.Face) {  // мимика в реальном времени по потоку, цвет — того, кто сейчас пишет
+        if (p && p.type === "text" && window.Voice) Voice.onText(ev.text);
+        if (p && window.Face && !(window.Voice && Voice.active && p.type === "text")) {  // мимика в реальном времени по потоку, цвет — того, кто сейчас пишет
           if (Face.roleName !== faceRoleOf(p)) Face.role(faceRoleOf(p));
           Face.feed(ev.text, p.type === "reasoning" ? "think" : "text");
         }
@@ -2160,7 +2168,8 @@ async function consumeStream(resp, ctx = {}) {
         final = ev.message || msg;
         setLiveStatus(wrap, "");
         fillAssistant(wrap, final);
-        if (window.Face) {
+        if (window.Voice) Voice.onEnd(ev.type, final);
+        if (window.Face && !(window.Voice && Voice.active)) {
           if (ev.type === "awaiting") Face.set("ask");
           else if (ev.type === "error") { Face.set("idle"); Face.pulse("sad", 3000); }
           else Face.react((final.parts || []).filter((x) => x.type === "text").map((x) => x.text).join("\n") || final.content || "");
@@ -2861,7 +2870,7 @@ async function send(now = false) {
   const mode = state.mode;
   if (!content && !(mode === "text" && attachments.length)) return input.focus();
   const o = state.opts;
-  const options = mode === "text" ? Object.assign({ web: true, agent: o.agent, style: o.style, think: o.think }, state.repoDirty || (!state.chatId && state.pendingRepo) ? { repo: chatRepo() } : {})
+  const options = mode === "text" ? Object.assign({ web: true, agent: o.agent, style: o.style, think: o.think }, state.repoDirty || (!state.chatId && state.pendingRepo) ? { repo: chatRepo() } : {}, window.Voice && Voice.active ? { voice: true, think: "fast" } : {})
     : mode === "image" ? { aspect: o.aspect, quality: o.quality, count: o.count, enhance: o.enhance }
     : { aspect: o.aspect, duration: o.duration, enhance: o.enhance };
   let chatId;
@@ -3305,6 +3314,7 @@ $("#settingsBtn").onclick = () => openSheet([
   { id: "notify", label: "Уведомления", render: renderNotify },
   { id: "github", label: "GitHub", render: renderGithub },
   { id: "sec", label: "Вход и защита", render: renderSecurity },
+  { id: "voice", label: "Голос", render: (b) => Voice.renderSettings(b) },
   { id: "mychats", label: "Мои чаты", render: renderMyChats },
   { id: "api", label: "API", render: renderApi },
 ]);

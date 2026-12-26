@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, tasks, term, tools, totp
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, tasks, term, tools, totp, voice
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -99,6 +99,7 @@ async def lifespan(app):
     rs.cancel()
     bk.cancel()
     await mcp.shutdown()
+    voice.shutdown()
 
 
 log = logging.getLogger("uvicorn.error")
@@ -972,7 +973,9 @@ def _clean_options(mode: str, options: dict) -> dict:
         if o.get("think") in ("fast", "deep", "steps"):
             out["think"] = o["think"]
         if o.get("route") in ("architect", "agent") and llm.SPLIT:
-            out["route"] = o["route"]   # иначе «авто»: Архитектор планирует и проверяет, Агент делает
+            out["route"] = o["route"]  # иначе «авто»: Архитектор планирует и проверяет, Агент делает
+        if o.get("voice"):
+            out["voice"] = True  # сообщение сказано в голосовом чате: отвечать коротко, без разметки
         return out
     out = {}
     if o.get("aspect") in ("auto", "9:16", "16:9", "1:1", "4:5", "3:4"):
@@ -2263,6 +2266,61 @@ async def admin_user_export(uid: int, a=Depends(owner_user)):
     except ValueError as e:
         raise HTTPException(404, str(e))
     return _zip_file_response(path, name)
+
+
+# ---------- голос ----------
+
+class SayIn(BaseModel):
+    text: str
+    voice: str = "butler"
+    speed: float = 1.0
+
+
+@app.get("/api/voice")
+async def voice_status(u=Depends(current_user)):
+    return voice.status()
+
+
+@app.post("/api/voice/warm")
+async def voice_warm(data: SayIn, u=Depends(current_user)):
+    st = voice.status()
+    if not (st["stt"] and st["tts"]):
+        raise HTTPException(503, "Голос ещё не установлен")
+    try:
+        await voice.warm(data.voice)
+    except Exception as e:  # noqa: BLE001
+        log.warning("voice warm: %r", e)
+        raise HTTPException(500, "Голосовой движок не запустился")
+    return {"ok": True}
+
+
+@app.post("/api/voice/stt")
+async def voice_stt(request: Request, u=Depends(current_user)):
+    """Тело запроса — WAV, 16 бит, один канал. Запись нигде не сохраняется."""
+    if not voice.status()["stt"]:
+        raise HTTPException(503, "Голос ещё не установлен")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > voice.MAX_AUDIO:
+            raise HTTPException(413, "Запись слишком длинная: до 10 минут")
+    try:
+        return {"text": await voice.recognize(bytes(data))}
+    except Exception as e:  # noqa: BLE001
+        log.warning("voice stt: %r", e)
+        raise HTTPException(400, "Не удалось распознать запись")
+
+
+@app.post("/api/voice/tts")
+async def voice_tts(data: SayIn, u=Depends(current_user)):
+    if not voice.status()["tts"]:
+        raise HTTPException(503, "Голос ещё не установлен")
+    try:
+        wav = await voice.synth(data.text[:voice.MAX_TEXT], data.voice, max(0.6, min(1.8, data.speed)))
+    except Exception as e:  # noqa: BLE001
+        log.warning("voice tts: %r", e)
+        raise HTTPException(500, "Не удалось озвучить")
+    return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"}) if wav else Response(status_code=204)
 
 
 @app.get("/api/admin/cloud")

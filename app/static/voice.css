@@ -1,0 +1,31 @@
+/* голос: диктовка, чтение вслух, голосовой чат */
+#micBtn, #voiceBtn { flex: none; }
+#micBtn.rec { color: #fff; background: #D93A3A; box-shadow: 0 0 0 calc(2px + var(--lv, 0) * 9px) rgba(217, 58, 58, .28); transition: box-shadow .08s linear; }
+#micBtn.wait { opacity: .5; pointer-events: none; }
+.actions .icon-btn.on { color: var(--agent); }
+.vc { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: calc(20px + env(safe-area-inset-top)) 20px calc(26px + env(safe-area-inset-bottom)); background: var(--lacquer); --lv: 0; }
+.vc-face { position: relative; flex: 1 1 auto; min-height: 160px; width: min(680px, 100%); display: flex; align-items: center; justify-content: center; }
+.vc-face.neon .face { width: min(320px, 70vw); }
+.vc-st { display: inline-flex; align-items: center; gap: 10px; font: 600 17px var(--sans); color: var(--text); }
+.vc-st::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--vc, var(--t-green)); box-shadow: 0 0 0 calc(var(--lv) * 14px) color-mix(in srgb, var(--vc, var(--t-green)) 26%, transparent); transition: box-shadow .08s linear; }
+.vc[data-p="hear"] { --vc: var(--t-blue); } .vc[data-p="stt"], .vc[data-p="think"] { --vc: var(--t-violet); } .vc[data-p="speak"] { --vc: var(--agent); }
+.vc[data-p="approve"] { --vc: var(--t-amber); } .vc[data-p="muted"] { --vc: var(--t-red); }
+.vc-me, .vc-say { max-width: 680px; text-align: center; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
+.vc-me { font-size: 15px; color: var(--muted); -webkit-line-clamp: 2; }
+.vc-say { min-height: 58px; font-size: 19px; line-height: 1.5; color: var(--text); -webkit-line-clamp: 3; }
+.vc-ap { width: min(560px, 100%); padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--t-amber) 45%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--t-amber) 8%, var(--panel)); }
+.vc-ap[hidden], .vc-b[hidden] { display: none; }
+.vc-ap pre { max-height: 22vh; overflow: auto; margin: 10px 0 0; padding: 10px 12px; border-radius: 9px; background: var(--lacquer); font: 450 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.vc-ap .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.vc-bar { display: flex; gap: 14px; margin-top: 8px; }
+.vc-b { display: grid; justify-items: center; align-content: center; gap: 5px; width: 92px; height: 66px; font: 500 13px var(--sans); color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 16px; cursor: pointer; }
+.vc-b:hover { border-color: var(--line-strong); } .vc-b .ico { width: 22px; height: 22px; }
+.vc-mute.off { color: var(--t-red); border-color: color-mix(in srgb, var(--t-red) 50%, var(--line)); }
+.vc-end { color: #fff; background: #C93333; border-color: transparent; }
+.vs-list { display: grid; gap: 8px; margin-bottom: 14px; }
+.vs-row { display: flex; align-items: center; gap: 10px; padding-right: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.vs-row.on { border-color: var(--agent); }
+.vs-pick { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 12px 14px; font: inherit; color: var(--text); text-align: left; background: none; border: 0; cursor: pointer; }
+.vs-pick span { font-size: 13px; color: var(--muted); }
+@media (max-width: 480px) { .vc-b { width: 84px; } .vc-say { font-size: 17px; } }
+@media (max-width: 760px) { .vc-face { max-height: 118vw; margin: auto 0; } }
