@@ -823,7 +823,8 @@ function addQuote(sendNow) {
   hideSelPop(true);
   renderQuotes();
   if (sendNow && note) return send();  // пока модель отвечает, send сам поставит в очередь
-  if (!note) input.focus();
+  // курсор сразу в поле ввода: следующий Enter отправляет. На телефоне с готовой просьбой клавиатуру не открываем
+  if (!note || !coarse) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
 }
 function renderQuotes() {
   const row = $("#quoteRow");
