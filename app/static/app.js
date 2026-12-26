@@ -319,20 +319,25 @@ $("#logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST
 
 let statusTimer = 0;
 let facesMounted = false;
-/* маска на главном экране: "particles" — объёмное лицо из частиц, "neon" — неоновая мордочка. Выбирает главный админ */
-let heroMask = "", hero3d = null;
-function mountHeroFace(mask) {
+/* маска студии: "particles" — объёмное лицо из частиц, "neon" — неоновая мордочка. Одна и та же везде: на главном экране
+   и в шапке над чатом. Выбирает главный админ */
+let faceMask = "", masks3d = [];
+function mountFaces(mask) {
   if (!window.Face) return;
   mask = mask === "neon" ? "neon" : "particles";
-  if (mask === heroMask) return;
-  const box = $("#faceHero");
-  if (hero3d) { hero3d.destroy(); hero3d = null; }
-  box.innerHTML = "";
-  if (mask === "particles" && window.Face3D) hero3d = Face3D.mount(box, { stars: true });
-  if (!hero3d) Face.mount(box, { size: 170 });  // нет WebGL — остаётся неоновая
-  box.classList.toggle("p3d", !!hero3d);
-  $("#empty").classList.toggle("has3d", !!hero3d);
-  heroMask = mask;
+  if (mask === faceMask) return;
+  masks3d.forEach((m) => m.destroy());
+  masks3d = [];
+  const put = (box, opts3d, optsNeon) => {
+    box.innerHTML = "";
+    const m = mask === "particles" && window.Face3D ? Face3D.mount(box, opts3d) : null;
+    if (m) masks3d.push(m); else Face.mount(box, optsNeon);  // нет WebGL — остаётся неоновая
+    box.classList.toggle("p3d", !!m);
+    return !!m;
+  };
+  put($("#faceTop"), { points: 9000, zoom: 1.2, dot: 0.8 });
+  $("#empty").classList.toggle("has3d", put($("#faceHero"), { stars: true }, { size: 170 }));
+  faceMask = mask;
 }
 /* лицо на главном экране реагирует на человека: печатает, выбирает подсказку, просто сидит */
 function homeLife() {
@@ -359,8 +364,8 @@ function homeLife() {
 }
 async function showApp() {
   refreshTasksBadge();
-  if (window.Face && !facesMounted) { facesMounted = true; Face.mount($("#faceTop")); homeLife(); }
-  mountHeroFace(state.me.face);
+  if (window.Face && !facesMounted) { facesMounted = true; homeLife(); }
+  mountFaces(state.me.face);
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#meName").textContent = state.me.username;
@@ -1071,6 +1076,7 @@ function chatItem(c) {
       renderChats();
     } catch (er) { toast(er.message, true); }
   }));
+  acts.appendChild(iconBtn("download", "Скачать чат целиком: переписка и файлы", (e) => { e.stopPropagation(); saveArchive(`/api/chats/${c.id}/export`); }));
   acts.appendChild(iconBtn("edit", "Переименовать", (e) => { e.stopPropagation(); renameInline(item, c); }));
   acts.appendChild(iconBtn("trash", "Удалить", async (e) => {
     e.stopPropagation();
@@ -3048,6 +3054,7 @@ $("#settingsBtn").onclick = () => openSheet([
   { id: "notify", label: "Уведомления", render: renderNotify },
   { id: "github", label: "GitHub", render: renderGithub },
   { id: "sec", label: "Вход и защита", render: renderSecurity },
+  { id: "mychats", label: "Мои чаты", render: renderMyChats },
   { id: "api", label: "API", render: renderApi },
 ]);
 function renderNotify(body) {
@@ -3316,7 +3323,7 @@ $("#adminBtn").onclick = () => openAdmin();
 /* маска студии: две на выбор, превью живые */
 function renderLook(body) {
   body.innerHTML = "";
-  body.appendChild(el("p", "muted", "Лицо на главном экране, где начинается новый чат. Обе маски следят за мышью и показывают эмоции. Выбор действует для всех пользователей, у остальных обновится при следующем открытии студии."));
+  body.appendChild(el("p", "muted", "Лицо студии: на главном экране и в шапке над каждым чатом. Обе маски следят за мышью и показывают эмоции. Выбор действует для всех пользователей, у остальных обновится при следующем открытии студии."));
   const grid = el("div", "mask-grid");
   const cards = {};
   for (const [id, title, hint] of [["particles", "Лицо из частиц", "Объёмное, поворачивается за курсором"], ["neon", "Неоновая мордочка", "Та, что была раньше"]]) {
@@ -3326,7 +3333,7 @@ function renderLook(body) {
     c.onclick = async () => {
       if (state.me.face === id) return;
       try { await api("/api/admin/settings", { method: "PUT", json: { face_mask: id } }); } catch (e) { return toast(e.message, true); }
-      state.me.face = id; mark(); mountHeroFace(id); toast("Маска: " + title.toLowerCase());
+      state.me.face = id; mark(); mountFaces(id); toast("Маска: " + title.toLowerCase());
     };
     cards[id] = c;
     grid.appendChild(c);
@@ -4112,6 +4119,30 @@ async function renderDiag(body) {
 }
 
 /* скачать архив выгрузки: чат или все чаты сотрудника */
+/* свои чаты архивом: сервер отдаёт ZIP потоком, загрузку и её ход показывает сам браузер */
+function saveArchive(url) {
+  const a = document.createElement("a");
+  a.href = url; a.download = "";
+  document.body.appendChild(a); a.click(); a.remove();
+  toast("Архив скачивается, ход видно в загрузках браузера");
+}
+async function renderMyChats(body) {
+  body.innerHTML = "";
+  let chats;
+  try { chats = await api("/api/chats"); } catch (e) { return toast(e.message, true); }
+  body.appendChild(el("p", "help", "В архиве каждого чата: вся переписка (chat.md открывается любым текстовым редактором), прикреплённые и полученные файлы, рабочая папка. Если в чатах были пароли или ключи, они тоже попадут в архив: не передавай его посторонним."));
+  if (!chats.length) return body.appendChild(el("p", "muted", "Чатов пока нет."));
+  const all = el("button", "btn btn-accent", `Скачать все чаты (${chats.length})`);
+  all.onclick = () => saveArchive("/api/me/chats/export");
+  body.appendChild(all);
+  for (const c of chats) {
+    const row = el("div", "list-row"), g = el("div", "grow");
+    g.append(el("div", "", c.title), el("div", "sub", new Date(c.updated * 1000).toLocaleString("ru")));
+    row.append(g, iconBtn("download", `Скачать чат «${c.title}»`, () => saveArchive(`/api/chats/${c.id}/export`)));
+    body.appendChild(row);
+  }
+}
+
 async function downloadExport(url, btn) {
   const old = btn ? btn.innerHTML : "";
   if (btn) { btn.disabled = true; btn.textContent = "Собираю архив…"; }

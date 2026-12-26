@@ -2225,6 +2225,26 @@ def _zip_file_response(path: str, name: str):
                         headers={"Content-Disposition": f"attachment; filename=\"chat.zip\"; filename*=UTF-8''{quote(name)}"})
 
 
+def _zip_stream(chunks, name: str):
+    from urllib.parse import quote
+    return StreamingResponse(chunks, media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename=\"chats.zip\"; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
+
+
+@app.get("/api/chats/{chat_id}/export")
+async def my_chat_export(chat_id: int, u=Depends(current_user)):
+    """Свой чат целиком. Чужой по номеру не отдаётся: _own_chat вернёт 404."""
+    from . import chat_export
+    _own_chat(chat_id, u)
+    return _zip_stream(*chat_export.stream_chat(db.get_chat_any(chat_id)))
+
+
+@app.get("/api/me/chats/export")
+async def my_chats_export(u=Depends(current_user)):
+    from . import chat_export
+    return _zip_stream(*chat_export.stream_user(u["id"]))
+
+
 @app.get("/api/admin/chats/{cid}/export")
 async def admin_chat_export(cid: int, a=Depends(owner_user)):
     from . import chat_export

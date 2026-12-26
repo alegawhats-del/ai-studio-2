@@ -283,10 +283,10 @@ void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(
       gl.viewport(0, 0, W, H);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.blendFunc(gl.ONE, light ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
-      const k = 0.62;
+      const k = 0.62 * (opt.zoom || 1);
       gl.uniform2f(U.scale, k * H / W, k);
       gl.uniform3f(U.rot, pitch.x + v[8] + Math.sin(t * 0.9) * 0.012, 0.13 + yaw.x, v[7] - yaw.x * 0.07);
-      gl.uniform1f(U.px, Math.max(1.35 * dpr, (H / 400) * 1.62 * (total < 20000 ? 1.35 : 1)));
+      gl.uniform1f(U.px, Math.max(1.35 * dpr, (H / 400) * 1.62 * (total < 20000 ? 1.35 : 1)) * (opt.dot || 1));
       gl.uniform1f(U.t, reduce ? 0 : t % 1000);
       gl.uniform1f(U.smile, v[0]);
       gl.uniform1f(U.open_, open + (live.shown === "ask" ? 0.18 : 0));
