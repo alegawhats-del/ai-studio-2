@@ -105,6 +105,7 @@
     const r = await fetch("/api/voice/tts", postJSON({ text: it.text, voice: prefs.voice, speed: prefs.speed }));
     if (r.status === 204) return null;
     if (!r.ok) throw new Error("tts " + r.status);
+    if (r.headers.get("X-Voice-Spare") && !out.spare) { out.spare = true; toast("Свой голос сейчас не запустился, говорю запасным", true); }
     return chain().decodeAudioData(await r.arrayBuffer());
   }
   function pump() {
@@ -154,7 +155,7 @@
     let safe = open ? open.index : end || fence < 0 ? out.buf.length : fence;
     if (end && open) { out.buf = out.buf.slice(0, open.index); safe = out.buf.length; }
     for (;;) {
-      const min = out.first ? 8 : 50, part = out.buf.slice(0, safe);
+      const min = out.first ? (prefs.voice.startsWith("own:") ? 20 : 8) : 50, part = out.buf.slice(0, safe);
       const rx = /[.!?…]+["»)*_]*(?=\s)|\n+/g;
       let m, cutAt = -1;
       while ((m = rx.exec(part))) if (m.index + m[0].length >= min && !/(?:^|\s)(?:\d+|т|г|ул|им|др|пр|см|напр)\.$/i.test(part.slice(0, m.index + m[0].length).trimEnd())) { cutAt = m.index + m[0].length; break; }
@@ -351,6 +352,33 @@
   V.read = read; V.open = open; V.close = close;
 
   /* ---------- настройки ---------- */
+  function ownForm(body) {
+    const d = el("details", "vs-own"); d.append(el("summary", "", "Добавить свой голос"));
+    if (!status.hd) {
+      const m = el("div", "md");
+      renderMarkdown(m, "Нужен движок живой речи, он работает на видеокарте. Команда сама проверит память: если её мало, остановится и ничего не изменит.\n\n```bash\ncd /workspace/ai-studio-2 && ./scripts/install_voice_hd.sh && ./ctl.sh restart app\n```");
+      d.append(m); return d;
+    }
+    const name = el("input", "field"); name.placeholder = "Мориарти"; name.maxLength = 40;
+    const file = el("input"); file.type = "file"; file.accept = "audio/*,.wav,.mp3,.m4a,.ogg";
+    const ok = el("input"); ok.type = "checkbox";
+    const lab = el("label", "vs-ok"); lab.append(ok, el("span", "", "Это мой голос, или человек согласен, чтобы его копировали"));
+    const go = el("button", "btn btn-accent", "Добавить голос"); go.type = "button";
+    go.onclick = async () => {
+      if (!file.files[0]) return toast("Выбери запись", true);
+      if (!ok.checked) return toast("Подтверди, что голос можно копировать", true);
+      const fd = new FormData(); fd.append("file", file.files[0]); fd.append("name", name.value.trim() || "Мориарти"); fd.append("consent", "1");
+      go.disabled = true; go.textContent = "Готовлю образец…";
+      try {
+        const r = await fetch("/api/voice/own", { method: "POST", credentials: "same-origin", body: fd }), j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.detail || "Не получилось добавить голос");
+        prefs.voice = j.id; savePrefs(); toast("Голос добавлен и выбран"); return V.renderSettings(body);
+      } catch (e) { toast(e.message, true); }
+      go.disabled = false; go.textContent = "Добавить голос";
+    };
+    d.append(el("p", "help", "Запись от 8 до 15 секунд: один человек, без музыки и шума. Лишнее обрежется само. Добавленный голос смогут выбрать все пользователи студии."), field("Название", name), field("Запись", file), lab, go);
+    return d;
+  }
   V.renderSettings = async (body) => {
     body.innerHTML = "";
     const f = el("div", "form"); body.appendChild(f);
@@ -369,12 +397,17 @@
         const pick = el("button", "vs-pick"); pick.type = "button"; pick.setAttribute("aria-pressed", prefs.voice === v.id);
         pick.append(el("b", "", v.title), el("span", "", v.hint));
         pick.onclick = () => { prefs.voice = v.id; savePrefs(); draw(); demo(); };
+        if (v.own && state.me.is_owner) row.append(pick, iconBtn("trash", "Удалить голос", async () => {
+          if (!(await dialog({ text: `Удалить голос «${v.title}»? Образец сотрётся с сервера.`, ok: "Удалить", danger: true }))) return;
+          try { await api("/api/voice/own/" + v.id.slice(4), { method: "DELETE" }); if (prefs.voice === v.id) { prefs.voice = "butler"; savePrefs(); } V.renderSettings(body); } catch (e) { toast(e.message, true); }
+        }));
         const play = el("button", "btn btn-sm", "Прослушать"); play.type = "button"; play.onclick = () => demo(v.id);
-        row.append(pick, play); list.appendChild(row);
+        if (!pick.parentNode) row.append(pick); row.append(play); list.appendChild(row);
       }
     };
     const demo = (id = prefs.voice) => { const old = prefs.voice; cut(); stopReading(); audio(); out.limit = 0; prefs.voice = id; const it = { text: "Добрый день. Все системы работают нормально. Чем займёмся сегодня?", gen: out.gen, audio: null }; it.audio = load(it).catch(() => { toast("Не удалось озвучить", true); return null; }); prefs.voice = old; out.items.push(it); pump(); };
     draw();
+    if (state.me.is_owner) f.appendChild(ownForm(body));
     const sp = dropdown({ value: String(prefs.speed), cls: "field", title: "Скорость речи", options: [["0.85", "Медленнее"], ["1", "Обычная"], ["1.15", "Быстрее"], ["1.3", "Ещё быстрее"]] });
     sp.onchange = () => { prefs.speed = Number(sp.value) || 1; savePrefs(); demo(); };
     f.appendChild(field("Скорость речи", sp));

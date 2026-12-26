@@ -130,6 +130,31 @@ def synth(text: str, voice: str = "butler", speed: float = 1.0) -> bytes:
     return _wav(x * (0.86 / max(1e-3, np.abs(x).max())), rate)
 
 
+def sample(data: bytes, lo: float = 8.0, hi: float = 15.5) -> bytes:
+    """Образец голоса: начало записи без тишины, обрезанное по паузе между фразами."""
+    import numpy as np
+    with wave.open(io.BytesIO(data)) as w:
+        rate = w.getframerate()
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float64) / 32768
+    n = rate // 50
+    if len(x) < rate * 3:
+        raise ValueError("Запись слишком короткая: нужно хотя бы 5 секунд")
+    e = np.sqrt(np.mean(x[: len(x) // n * n].reshape(-1, n) ** 2, axis=1))
+    loud = np.nonzero(e > np.percentile(e, 85) * 0.08)[0]
+    if not len(loud):
+        raise ValueError("В записи тишина")
+    a, b = max(0, loud[0] - 5), min(len(e), loud[-1] + 10)
+    if (b - a) / 50 > hi:
+        q = np.convolve(e, np.ones(11) / 11, "same")
+        i, j = a + int(lo * 50), a + int(hi * 50)
+        b = i + int(np.argmin(q[i:j]))
+    y = x[a * n:b * n]
+    k = min(len(y) // 4, rate // 50)
+    y[:k] *= np.linspace(0, 1, k)
+    y[-k:] *= np.linspace(1, 0, k)
+    return _wav(y * (0.8 / max(1e-3, np.abs(y).max())), rate)
+
+
 def _pieces(x, rate: int, top: float = 22.0):
     """Длинную запись режем по самым тихим местам: модель рассчитана на фразы до 25 секунд."""
     import numpy as np

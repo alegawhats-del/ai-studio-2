@@ -15,6 +15,7 @@ ComfyUI/
 llama.cpp/
 models/
 voice-models/
+voice-hd/
 *.gguf
 *.safetensors
 

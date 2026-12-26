@@ -29,3 +29,7 @@
 .vs-pick span { font-size: 13px; color: var(--muted); }
 @media (max-width: 480px) { .vc-b { width: 84px; } .vc-say { font-size: 17px; } }
 @media (max-width: 760px) { .vc-face { max-height: 118vw; margin: auto 0; } }
+.vs-own { margin-bottom: 14px; padding: 12px 14px; border: 1px dashed var(--line-strong); border-radius: 12px; }
+.vs-own summary { font-weight: 600; cursor: pointer; }
+.vs-own[open] summary { margin-bottom: 10px; }
+.vs-ok { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 14px; font-size: 14px; cursor: pointer; } .vs-ok input { margin-top: 3px; }

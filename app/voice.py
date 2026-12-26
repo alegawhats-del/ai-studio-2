@@ -6,7 +6,7 @@ import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
-from . import voice_engine
+from . import voice_engine, voice_hd
 
 log = logging.getLogger("aistudio.voice")
 MAX_AUDIO = 20 * 1024 * 1024  # около 10 минут записи 16 кГц
@@ -18,7 +18,8 @@ def status() -> dict:
     ok = importlib.util.find_spec("sherpa_onnx") is not None
     have = voice_engine.installed()
     voices = [{"id": k, "title": voice_engine.VOICES[k]["title"], "hint": voice_engine.VOICES[k]["hint"]} for k in have["voices"]] if ok else []
-    return {"stt": ok and have["stt"], "tts": bool(voices), "voices": voices}
+    own = [{"id": "own:" + p["id"], "title": p["name"], "hint": "свой голос, живая речь", "own": True} for p in voice_hd.profiles()] if voices and voice_hd.installed() else []
+    return {"stt": ok and have["stt"], "tts": bool(voices), "voices": own + voices, "hd": voice_hd.installed()}
 
 
 async def _run(kind: str, fn, *args):
@@ -42,17 +43,22 @@ async def recognize(data: bytes) -> str:
 
 
 async def synth(text: str, voice: str, speed: float) -> bytes:
+    if voice.startswith("own:"):
+        return await voice_hd.synth(text, voice)
     return await _run("tts", voice_engine.synth, text, voice, speed)
 
 
 async def warm(voice: str):
     """Загрузить модели заранее, пока человек только открывает голосовой чат."""
-    wav = await synth("Да.", voice, 1.0)
+    wav = await synth("Да.", "butler", 1.0)
     if wav:
         await recognize(wav)
+    if voice.startswith("own:"):
+        await synth("Добрый день.", voice, 1.0)
 
 
 def shutdown():
     for p in list(_pools.values()):
         p.shutdown(wait=False, cancel_futures=True)
     _pools.clear()
+    voice_hd.stop()

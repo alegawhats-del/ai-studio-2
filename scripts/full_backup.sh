@@ -10,13 +10,13 @@ mkdir -p "$OUT/$NAME" && chmod 700 "$OUT" || exit 1
 cd "$S" || exit 1
 
 EX=(--exclude='*.gguf' --exclude='*.safetensors' --exclude='workspace/backups' --exclude='workspace/llama.cpp'
-    --exclude='workspace/ComfyUI/models' --exclude='workspace/.hf_home' --exclude='workspace/ai-studio-2/venv' --exclude='workspace/ai-studio-2/voice-models'
+    --exclude='workspace/ComfyUI/models' --exclude='workspace/.hf_home' --exclude='workspace/ai-studio-2/venv' --exclude='workspace/ai-studio-2/voice-models' --exclude='workspace/ai-studio-2/voice-hd'
     --exclude='root/.cache' --exclude='home/*/.cache' --exclude='*.sock')
 DIRS=(); for d in workspace root home etc; do [ -d "$B/$d" ] && DIRS+=("$d"); done
 
 echo "1/5 Считаю размер..."
 NEED=$(du -sck "${EX[@]}" --exclude="$OUT" --exclude="$B/workspace/llama.cpp" --exclude="$B/workspace/ComfyUI/models" \
-  --exclude="$S/venv" --exclude="$S/voice-models" --exclude="$B/root/.cache" "${DIRS[@]/#/$B/}" 2>/dev/null | tail -1 | cut -f1)
+  --exclude="$S/venv" --exclude="$S/voice-models" --exclude="$S/voice-hd" --exclude="$B/root/.cache" "${DIRS[@]/#/$B/}" 2>/dev/null | tail -1 | cut -f1)
 FREE=$(df -Pk "$OUT" | awk 'NR==2{print $4}')
 echo "    данных: $((NEED/1024)) МБ, свободно: $((FREE/1024)) МБ"
 [ "$FREE" -gt "$NEED" ] || { echo "СТОП: мало места, ничего не делал"; exit 1; }

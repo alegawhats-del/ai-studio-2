@@ -10,7 +10,7 @@ import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -2315,12 +2315,45 @@ async def voice_stt(request: Request, u=Depends(current_user)):
 async def voice_tts(data: SayIn, u=Depends(current_user)):
     if not voice.status()["tts"]:
         raise HTTPException(503, "Голос ещё не установлен")
+    speed, headers = max(0.6, min(1.8, data.speed)), {"Cache-Control": "no-store"}
     try:
-        wav = await voice.synth(data.text[:voice.MAX_TEXT], data.voice, max(0.6, min(1.8, data.speed)))
+        try:
+            wav = await voice.synth(data.text[:voice.MAX_TEXT], data.voice, speed)
+        except Exception as e:  # noqa: BLE001
+            if not data.voice.startswith("own:"):
+                raise
+            log.warning("own voice failed, using spare: %r", e)
+            headers["X-Voice-Spare"] = "1"  # свой голос не запустился (например, занята видеопамять) — разговор не обрываем
+            wav = await voice.synth(data.text[:voice.MAX_TEXT], "butler", speed)
     except Exception as e:  # noqa: BLE001
         log.warning("voice tts: %r", e)
         raise HTTPException(500, "Не удалось озвучить")
-    return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"}) if wav else Response(status_code=204)
+    return Response(wav, media_type="audio/wav", headers=headers) if wav else Response(status_code=204)
+
+
+@app.post("/api/voice/own")
+async def voice_own_add(file: UploadFile = File(...), name: str = Form(""), consent: str = Form(""), a=Depends(owner_user)):
+    if consent != "1":
+        raise HTTPException(400, "Подтверди, что это твой голос или человек согласен")
+    if not voice.status()["hd"]:
+        raise HTTPException(503, "Сначала установи живой голос")
+    data = await file.read(25 * 1024 * 1024 + 1)
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Файл больше 25 МБ")
+    try:
+        p = await voice.voice_hd.add(name, data, voice.recognize)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return {"id": "own:" + p["id"], "text": p["text"]}
+
+
+@app.delete("/api/voice/own/{vid}")
+async def voice_own_del(vid: str, a=Depends(owner_user)):
+    try:
+        voice.voice_hd.remove("own:" + vid)
+    except RuntimeError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
 
 
 @app.get("/api/admin/cloud")
