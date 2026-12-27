@@ -150,9 +150,12 @@
   function feed(text, end) {
     out.buf += text;
     out.buf = out.buf.replace(/(^|\n)(`{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g, "$1");
+    if (end) out.buf = splitActs(out.buf).text;
+    const hidden = ACTS_RE.exec(out.buf);  // служебный список действий вслух не читаем
     const fence = out.buf.search(/(?:^|\n)`{1,}[^`]*$/);
     const open = /(?:^|\n)`{3,}/.exec(out.buf);
     let safe = open ? open.index : end || fence < 0 ? out.buf.length : fence;
+    if (hidden && !end) safe = Math.min(safe, hidden.index);
     if (end && open) { out.buf = out.buf.slice(0, open.index); safe = out.buf.length; }
     for (;;) {
       const min = out.first ? (prefs.voice.startsWith("own:") ? 20 : 8) : 50, part = out.buf.slice(0, safe);

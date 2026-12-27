@@ -244,6 +244,10 @@ textarea.field { height: auto; padding: 12px 14px; resize: vertical; line-height
 .think summary .chev, .step-head .chev { width: 14px; height: 14px; transition: transform .2s var(--ease); opacity: .7; }
 .think[open] summary .chev, .step.open .chev { transform: rotate(90deg); }
 .think .think-body { margin: 6px 0 2px; padding: 2px 0 2px 14px; border-left: 2px solid var(--line); white-space: pre-wrap; max-height: 260px; overflow-y: auto; font-size: 13.5px; line-height: 1.55; overscroll-behavior: contain; }
+.did-list { margin-top: 14px; }
+.did-list .think-body { margin-top: 4px; }
+.did-list .act { overflow-wrap: anywhere; padding: 3px 0; }
+.did-list .act + .act { border-top: 1px solid var(--line); }
 .think.live summary .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--light); animation: pulse 1.2s var(--ease-in-out) infinite; }
 @keyframes pulse { 50% { opacity: .3; transform: scale(.7); } }
 

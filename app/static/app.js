@@ -359,6 +359,49 @@ function splitThink(content) {
   const m = (content || "").match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
   return m ? { think: m[1], text: content.slice(m[0].length) } : { think: "", text: content || "" };
 }
+/* модель иногда дописывает в ответ служебную строку «[Мои действия в этом ответе: …]». Вынимаем её из текста:
+   на экране она свёрнута в конце, в копирование, документ и чтение вслух не попадает */
+const ACTS_RE = /(^|\n)[ \t]*(?:[*_]{1,3})?\[(?:Мои )?действия(?: в этом ответе)?:[ \t]*/i;
+const ACTS_HEAD = "[мои действия в этом ответе:";
+function splitActs(text, live) {
+  text = text || "";
+  if (!/действия|\[[^\]\n]*$/i.test(text)) return { text, acts: [] };
+  const acts = [];
+  let done = "", rest = text, m;
+  while ((m = ACTS_RE.exec(rest))) {
+    const from = m.index + m[1].length, start = m.index + m[0].length;
+    if (((done + rest.slice(0, from)).match(/^[ \t]*`{3,}/gm) || []).length % 2) { done += rest.slice(0, start); rest = rest.slice(start); continue; }  // пример внутри блока кода не трогаем
+    // конец — парная скобка в конце строки; команды внутри могут быть с перекосом скобок, тогда последняя скобка абзаца, а без неё весь абзац
+    const gap = rest.slice(start).search(/\n[ \t]*\n/), stop = gap < 0 ? rest.length : start + gap;
+    let depth = 1, end = -1, last = -1;
+    for (let i = start; i < stop && end < 0; i++) {
+      if (rest[i] === "[") depth++;
+      else if (rest[i] === "]") { depth--; if (/^[*_]{0,3}[ \t]*(?:\n|$)/.test(rest.slice(i + 1, i + 40))) { last = i; if (depth <= 0) end = i; } }
+    }
+    if (end < 0) end = last;
+    acts.push(rest.slice(start, end < 0 ? stop : end).trim());
+    done += rest.slice(0, m.index);
+    rest = end < 0 ? rest.slice(stop) : rest.slice(end + 1).replace(/^[*_]{0,3}[ \t]*/, "");
+  }
+  text = done + rest;
+  if (live) {  // строка только начала печататься: не мигаем её началом
+    const at = text.lastIndexOf("\n") + 1, tail = text.slice(at).trim().toLowerCase();
+    if (tail && ACTS_HEAD.startsWith(tail)) text = text.slice(0, at);
+  }
+  return { text: acts.length ? text.trimEnd() : text, acts: acts.filter(Boolean) };
+}
+const ACT_SPLIT = /;\s+(?=(?:создал|обновил|удалил|выполнил|склонировал|отправил|терминал|открыл|отдал|нарисовал|сделал|искал|прочитал|запомнил|обратился|пользователь дописал|… ещё)(?:\s|$))/;
+const actsOpen = new Set();
+function actsBlock(acts, key) {
+  const items = acts.flatMap((a) => a.split(ACT_SPLIT)).map((s) => s.trim()).filter(Boolean);
+  const d = el("details", "think did-list"), s = el("summary"), b = el("div", "think-body");
+  s.innerHTML = icon("chev", "ico chev") + `<span class="lbl">Мои действия: ${items.length}</span>`;
+  for (const t of items) b.appendChild(el("div", "act", t));
+  d.open = actsOpen.has(key);
+  s.onclick = () => (d.open ? actsOpen.delete(key) : actsOpen.add(key));
+  d.append(s, b);
+  return d;
+}
 /* блоки готового текста (промт, письмо, пост): читаются как текст, копируются одной кнопкой */
 const TEXT_BLOCKS = { prompt: "Промт", "промт": "Промт", "промпт": "Промт", text: "Текст", txt: "Текст", plaintext: "Текст", plain: "Текст", "текст": "Текст",
   email: "Письмо", mail: "Письмо", "письмо": "Письмо", message: "Сообщение", "сообщение": "Сообщение", post: "Пост", "пост": "Пост" };
@@ -395,6 +438,8 @@ function docCard(d, key) {
 }
 /* сообщение чата: как обычный markdown, но документы уходят карточкой в панель сбоку. src — чьё сообщение, какой кусок, пишется ли сейчас */
 function renderMessage(target, text, src) {
+  const cut = splitActs(text, src.live);
+  text = cut.text;
   docSlots = [];
   let slots;
   try { renderMarkdown(target, text); } finally { slots = docSlots; docSlots = null; }
@@ -417,6 +462,7 @@ function renderMessage(target, text, src) {
     b.onclick = () => openDoc(text, { id: src.mid });
     target.prepend(b);
   }
+  if (cut.acts.length) target.appendChild(actsBlock(cut.acts, `${src.mid || 0}:${src.part}`));
 }
 function renderMarkdown(target, text) {
   // ответ ещё пишется: недописанную метку не показываем
@@ -1725,7 +1771,7 @@ function fillAssistant(wrap, m, live = false) {
       }
     }
     if (!live && m.status !== "awaiting" && m.status !== "running") {
-      const text = parts.filter((p) => p.type === "text").map((p) => p.text).join("\n\n");
+      const text = parts.filter((p) => p.type === "text").map((p) => splitActs(p.text).text).join("\n\n").trim();
       const acts = el("div", "actions");
       if (text) acts.appendChild(iconBtn("copy", "Скопировать ответ", (e) => copyText(plainMarks(unwrapDocs(text)), e.currentTarget)));
       if (text && window.Voice) acts.appendChild(iconBtn("volume", "Прочитать вслух", (e) => Voice.read(unwrapDocs(text), e.currentTarget)));
@@ -4534,7 +4580,7 @@ async function renderChatView(body, u, c) {
     const steps = (m.parts || []).filter((x) => x.type === "tool");
     for (const st of steps) { const s2 = el("div", "sub ro-step"); s2.innerHTML = stepLabel(st); d.appendChild(s2); }
     const text = m.role === "user" ? m.content : splitThink(m.content || "").text;
-    if (text) { const t = el("div", "md"); if (m.role === "user") t.textContent = text; else renderMarkdown(t, text); d.appendChild(t); }
+    if (text) { const t = el("div", "md"); if (m.role === "user") t.textContent = text; else { const c = splitActs(text); renderMarkdown(t, c.text); if (c.acts.length) t.appendChild(actsBlock(c.acts, `ro${m.id}`)); } d.appendChild(t); }
     if (m.error) d.appendChild(el("div", "sub bad-text", m.error));
     box.appendChild(d);
   }
