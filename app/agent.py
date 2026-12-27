@@ -307,6 +307,10 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             tool_defs += await mcp.tool_defs(full_user)
         except Exception as e:  # noqa: BLE001
             log.warning("mcp tools: %r", e)
+    # «ознакомься»: в этом ответе модель только читает — пишущих инструментов у неё просто нет
+    look_only = planner.read_only((db.get_message(job["user_mid"]) or {}).get("content") or "")
+    if look_only:
+        tool_defs = [t for t in tool_defs if t["function"]["name"] in planner.READ_TOOLS]
     allowed = {t["function"]["name"] for t in tool_defs}
     # Роли: Архитектор (сильная модель) и Агент (лёгкая, с инструментами). «Авто» в режиме агента:
     # Архитектор составляет план → Агент выполняет его инструментами → Архитектор проверяет и при нужде возвращает на доработку.
@@ -318,7 +322,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
     else:
         loop_role = "agent" if agent_on else "architect"
     steps_mode = opts.get("think") == "steps"  # «Пошагово»: быстрый вопрос-ответ — без плана, разбора и проверки Архитектора
-    orchestrate = llm.SPLIT and route == "auto" and agent_on and not steps_mode
+    orchestrate = llm.SPLIT and route == "auto" and agent_on and not steps_mode and not look_only
     gate = sched.gate(loop_role)
     job["role"] = loop_role
     held = None
@@ -358,7 +362,8 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             result = "Пользователь отклонил выполнение этой команды. Не повторяй её без изменений; предложи другой путь или спроси."
             part["status"] = "denied"
         elif call["name"] not in allowed:
-            result = f"Инструмент {call['name']} в этом сообщении недоступен."
+            result = ("Пользователь просил только ознакомиться: в этом ответе ничего не создаём, не меняем и не запускаем. Расскажи, что понял, и задай вопросы."
+                      if look_only else f"Инструмент {call['name']} в этом сообщении недоступен.")
             part.update(status="error", error=result)
         else:
             part["status"] = "running"
@@ -461,6 +466,10 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             opts = dict(opts, think="")
             yield {"type": "status", "text": "Идёт генерация фото или видео: думаю в обычном режиме"}
         base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, loop_role)
+        if look_only:
+            last = next((m for m in reversed(base) if m["role"] == "user"), None)
+            if last is not None:
+                last["content"] = llm._append_text(last["content"], "\n\n" + planner.READ_NOTE)
         if job.get("analysis"):
             base.append(_analysis_msg(job["analysis"], job.get("analysis_kind", "")))
         need_plan = orchestrate and not trace and not job.get("analysis_done")

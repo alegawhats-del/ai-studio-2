@@ -431,3 +431,22 @@ html[data-theme="light"] { --t-red: #B3261E; --t-amber: #855300; --t-green: #116
 .sheet textarea.field.paste-edit { width: 100%; height: min(56dvh, 560px); min-height: 180px; max-height: none; resize: vertical; font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
 .paste-acts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .paste-acts .sub { margin-right: auto; }
+
+/* вопрос модели с вариантами ответа */
+.ask-card { margin: 10px 0; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--t-violet) 34%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--t-violet) 6%, var(--panel)); }
+.ask-q { display: flex; gap: 9px; align-items: flex-start; font-weight: 600; line-height: 1.4; }
+.ask-q .ico { flex: none; width: 16px; height: 16px; margin-top: 3px; color: var(--t-violet); }
+.ask-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ask-opt { min-height: 36px; max-width: 100%; padding: 7px 14px; border: 1px solid var(--line); border-radius: 18px; background: var(--raised); color: var(--text); font: inherit; font-size: 14px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.ask-opt:hover { border-color: var(--t-violet); }
+.ask-opt[aria-pressed="true"] { border-color: var(--t-violet); background: color-mix(in srgb, var(--t-violet) 16%, var(--raised)); font-weight: 600; }
+.ask-own { border-style: dashed; color: var(--muted); }
+.ask-own[aria-pressed="true"] { border-style: solid; color: var(--text); }
+.ask-form { display: flex; gap: 8px; flex: 1 1 260px; min-width: 0; } .ask-form[hidden] { display: none; }
+.ask-form .field { flex: 1; min-width: 0; height: 36px; }
+.ask-send { margin: 2px 0 10px; }
+.ask-card.static ul { margin: 8px 0 0; padding-left: 20px; }
+/* отвечать можно на последний вопрос, и когда ответ дописан */
+.ask-card.live .ask-opt, .msg:not(:last-child) .ask-opt { pointer-events: none; }
+.msg:not(:last-child) .ask-opt:not([aria-pressed="true"]) { opacity: .6; }
+.msg:not(:last-child) .ask-send, .msg:not(:last-child) .ask-form { display: none; }

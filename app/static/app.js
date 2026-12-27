@@ -268,7 +268,63 @@ marked.setOptions({ gfm: true, breaks: true });
 /* большой текст модель отдаёт блоком ````doc Название: в чате — карточка, сам текст — в панели сбоку */
 const DOC_LANG = /^(?:doc|document|документ)$/i, DOC_AUTO = 1800;
 let docSlots = null;  // пока рендерим сообщение: сюда складываются найденные документы
+/* вопрос пользователю: блок ```ask — карточка с кнопками-вариантами, последняя кнопка всегда «Свой вариант» */
+const ASK_LANG = /^(?:ask|вопрос|question)$/i, ASK_OWN = /^(?:сво[йеёя]|друго[ейё]|ино[ейё]|other|custom|something else)(?:$|[\s.,:(…])/i;
+let askSlots = null;
+function parseAsk(text) {
+  const q = [], opts = [];
+  for (const raw of (text || "").split("\n")) {
+    const l = raw.trim(), m = /^(?:[-*•–—]|\d{1,2}[.)]|[a-zа-я]\))\s+(.+)$/i.exec(l);
+    const clean = (s) => s.replace(/^\*\*(.+?)\*\*$/, "$1").replace(/^[«"](.+)[»"]$/, "$1").trim();
+    if (m) opts.push(clean(m[1])); else if (l && !opts.length) q.push(clean(l.replace(/^#+\s*/, "").replace(/^(?:вопрос|question)\s*:\s*/i, "")));
+  }
+  return { q: q.join(" "), opts: [...new Set(opts.filter((o) => o && !ASK_OWN.test(o)))].slice(0, 6) };
+}
+const unask = (text) => (text || "").replace(/^(`{3,})(?:ask|вопрос|question)[ \t]*\n([\s\S]*?)\n\1[ \t]*$/gim, "$2");
+function askCards(target, asks, src) {
+  const answers = asks.map(() => ""), cards = [];
+  let sendBtn = null;
+  const submit = () => {
+    if (answers.some((a) => !a)) return;
+    const wrap = target.closest(".msg");
+    if (wrap && wrap.nextElementSibling) return toast("На этот вопрос уже был ответ. Если нужно, напиши в поле ввода");
+    sendQuick(asks.length === 1 ? answers[0] : asks.map((a, i) => `${i + 1}. ${a.q} — ${answers[i]}`).join("\n"));
+  };
+  const done = () => { if (asks.length === 1) submit(); else if (sendBtn) sendBtn.disabled = answers.some((a) => !a); };
+  $$("[data-askslot]", target).forEach((n) => {
+    const i = Number(n.dataset.askslot), a = asks[i];
+    if (!a) return n.remove();
+    const c = el("div", "ask-card" + (src.live ? " live" : "")), q = el("div", "ask-q"), box = el("div", "ask-opts");
+    q.innerHTML = icon("chat");
+    q.appendChild(el("span", "", a.q || "Вопрос"));
+    const pick = (b, text) => { answers[i] = text; $$(".ask-opt", box).forEach((x) => x.setAttribute("aria-pressed", x === b)); done(); };
+    for (const o of a.opts) { const b = el("button", "ask-opt", o); b.type = "button"; b.onclick = () => pick(b, o); box.appendChild(b); }
+    const own = el("button", "ask-opt ask-own", "Свой вариант"), form = el("div", "ask-form"), inp = el("input", "field"), ok = el("button", "btn btn-accent btn-sm", "Ответить");
+    own.type = ok.type = "button"; form.hidden = true;
+    inp.placeholder = "Напиши свой вариант"; inp.setAttribute("aria-label", "Свой вариант ответа");
+    const set = () => { const v = inp.value.trim(); if (!v) return inp.focus(); own.textContent = v; form.hidden = true; own.hidden = false; pick(own, v); };
+    own.onclick = () => { own.hidden = true; form.hidden = false; inp.value = answers[i] && own.getAttribute("aria-pressed") === "true" ? answers[i] : ""; inp.focus(); };
+    inp.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); set(); } else if (e.key === "Escape") { e.stopPropagation(); form.hidden = true; own.hidden = false; } };
+    ok.onclick = set;
+    if (asks.length > 1) ok.textContent = "Ок";
+    form.append(inp, ok);
+    box.append(own, form);
+    c.append(q, box);
+    n.replaceWith(c);
+    cards.push(c);
+  });
+  if (cards.length > 1 && !src.live) {
+    sendBtn = el("button", "btn btn-accent btn-sm ask-send", "Отправить ответы");
+    sendBtn.type = "button"; sendBtn.disabled = true; sendBtn.onclick = submit;
+    cards[cards.length - 1].after(sendBtn);
+  }
+}
 marked.use({ renderer: { code(t) {
+  if (ASK_LANG.test((t.lang || "").trim())) {
+    const a = parseAsk(t.text);
+    if (askSlots) { askSlots.push(a); return `<div data-askslot="${askSlots.length - 1}"></div>`; }
+    return `<div class="ask-card static"><div class="ask-q"><span>${esc(a.q || "Вопрос")}</span></div><ul>${a.opts.map((o) => `<li>${esc(o)}</li>`).join("")}</ul></div>`;
+  }
   if (!docSlots) return false;
   const [lang = "", ...rest] = (t.lang || "").trim().split(/\s+/);
   const named = DOC_LANG.test(lang), kind = TEXT_BLOCKS[lang.toLowerCase()] || (/^(?:md|markdown)$/i.test(lang) ? "Документ" : "");
@@ -278,7 +334,7 @@ marked.use({ renderer: { code(t) {
     text: t.text, named, writing: !/(?:^|\n)[ \t]*(?:`{3,}|~{3,})\s*$/.test(t.raw.replace(/^[^\n]*/, "")) });
   return `<div data-docslot="${docSlots.length - 1}"></div>`;
 } } });
-const unwrapDocs = (text) => (text || "").replace(/^(`{3,})(?:doc|document|документ)(?:[ \t][^\n]*)?\n([\s\S]*?)\n\1[ \t]*$/gim, "$2");
+const unwrapDocs = (text) => unask(text).replace(/^(`{3,})(?:doc|document|документ)(?:[ \t][^\n]*)?\n([\s\S]*?)\n\1[ \t]*$/gim, "$2");
 const TINTS = { red: "red", "красный": "red", amber: "amber", orange: "amber", yellow: "amber", "жёлтый": "amber", "желтый": "amber", "оранжевый": "amber",
   green: "green", "зелёный": "green", "зеленый": "green", blue: "blue", "синий": "blue", "голубой": "blue", violet: "violet", purple: "violet", "фиолетовый": "violet" };
 const TINT_RE = new RegExp(`^\\[\\[(${Object.keys(TINTS).join("|")}):([^\\n]+?)\\]\\]`, "i");
@@ -440,9 +496,10 @@ function docCard(d, key) {
 function renderMessage(target, text, src) {
   const cut = splitActs(text, src.live);
   text = cut.text;
-  docSlots = [];
-  let slots;
-  try { renderMarkdown(target, text); } finally { slots = docSlots; docSlots = null; }
+  docSlots = []; askSlots = [];
+  let slots, asks;
+  try { renderMarkdown(target, text); } finally { slots = docSlots; asks = askSlots; docSlots = askSlots = null; }
+  if (asks.length) askCards(target, asks, src);
   $$("[data-docslot]", target).forEach((n) => {
     const i = Number(n.dataset.docslot), d = slots[i];
     if (!d) return n.remove();
