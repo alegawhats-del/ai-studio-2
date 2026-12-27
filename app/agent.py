@@ -705,6 +705,14 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         parts[-1]["text"] += data
                         step_text += data
                         yield {"type": "delta", "index": len(parts) - 1, "text": data}
+                        keep = planner.ask_cut(step_text) if "`" in step_text else 0
+                        if keep:
+                            # задал вопрос и пошёл дальше, не дождавшись ответа: останавливаем на вопросе
+                            drop = len(step_text) - keep
+                            step_text = step_text[:keep]
+                            parts[-1]["text"] = parts[-1]["text"][:len(parts[-1]["text"]) - drop]
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                            break
                     elif kind == "tool_calls":
                         calls = data
                     elif kind == "usage":
@@ -740,11 +748,16 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         step_text = TOOL_CALL_TAG.sub("", step_text).strip()
                         yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
 
+                if calls and planner.asks(step_text):
+                    calls = []  # вместе с вопросом попросил действие: сначала ответ пользователя
                 if not calls:
                     if _inject.get(amid) and not job.get("stopped"):
                         # пользователь дописал, пока шёл ответ: отвечаем на это в том же сообщении
                         trace.append({"role": "assistant", "content": step_text or ""})
                         continue
+                    if planner.asks(step_text):
+                        job["asked"] = True  # вопрос задан: ни проверок, ни напоминаний про план — ждём ответа
+                        break
                     # автопроверка: агент закончил, а в этом ответе менял файлы — студия сама гоняет быстрые проверки
                     changed = [(p.get("meta") or {}).get("path") or (p.get("args") or {}).get("path") for p in parts
                                if p["type"] == "tool" and p["name"] == "write_file" and p.get("status") == "done"]
@@ -895,7 +908,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
 
             # --- проверка Архитектором: только когда Агент что-то реально менял и работа не прервана
             if not (orchestrate and job.get("analysis") and job.get("analysis_kind") == "plan"
-                    and not job.get("stopped") and not job.get("limit") and job.get("review_round", 0) < REVIEW_ROUNDS
+                    and not job.get("stopped") and not job.get("limit") and not job.get("asked") and job.get("review_round", 0) < REVIEW_ROUNDS
                     and any(p["type"] == "tool" and p["name"] in MUTATING and p.get("status") == "done" for p in parts)):
                 break
             yield {"type": "status", "text": "Архитектор проверяет работу"}

@@ -155,8 +155,33 @@ def compass(ctx: dict, job: dict, goal: str) -> str:
 ASKS_GO = re.compile(r"(продолж|приступ|начина|дальше|хочешь|нужно ли|сделать)[^?\n]*\?", re.I)
 
 
+ASK_OPEN = re.compile(r"^[ \t]*(`{3,})(?:ask|вопрос|question)[ \t]*$", re.M | re.I)
+ASK_FULL = re.compile(r"^[ \t]*(`{3,})(?:ask|вопрос|question)[ \t]*\n.*?\n[ \t]*\1[ \t]*$", re.M | re.I | re.S)
+
+
+def asks(text: str) -> bool:
+    """В ответе есть вопрос пользователю карточкой: дальше только ждать ответа."""
+    return bool(ASK_OPEN.search(text or ""))
+
+
+def ask_cut(text: str) -> int:
+    """Модель задала вопрос и пишет дальше, не дождавшись ответа: позиция, по которую ответ оставить. 0 — резать не нужно."""
+    end = 0
+    for m in ASK_FULL.finditer(text or ""):
+        end = m.end()
+    if not end:
+        return 0
+    tail = text[end:].strip()
+    # следом может идти ещё один вопрос — его начало не трогаем
+    if not tail or "```ask".startswith(tail[:6].lower()) or ASK_OPEN.match(tail) or re.match(r"`{3,}(?:вопрос|question|воп?р?о?с?|q?u?e?s?t?i?o?n?)?$", tail[:11], re.I):
+        return 0
+    return end
+
+
 def waits_user(text: str) -> bool:
     """Агент закончил настоящим вопросом (тогда ждём ответа), а не «продолжить?»."""
+    if asks(text):
+        return True
     tail = (text or "").strip()[-300:]
     last = tail.splitlines()[-1] if tail else ""
     return last.rstrip("*_ )»\"").endswith("?") and not ASKS_GO.search(last)
