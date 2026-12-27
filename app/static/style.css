@@ -794,13 +794,13 @@ input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webki
 .plan-head .chev { margin-right: 4px; }
 
 /* очередь сообщений */
-.queue { width: min(780px, 100%); margin: 0 auto 8px; padding: 8px 10px; border: 1px dashed color-mix(in srgb, var(--light) 40%, var(--line)); border-radius: var(--r-m); background: var(--panel); display: grid; gap: 4px; animation: rise .2s var(--ease) both; }
+.queue { width: min(780px, 100%); margin: 0 auto 8px; padding: 8px 10px; border: 1px dashed color-mix(in srgb, var(--light) 40%, var(--line)); border-radius: var(--r-m); background: var(--panel); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; animation: rise .2s var(--ease) both; }
 .queue-head { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; padding: 0 2px 2px; }
 .queue-head .sub { flex: 1; font-weight: 400; color: var(--faint); font-size: 12.5px; }
 .queue-head .btn { margin-left: auto; }
 .queue-item { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13.5px; color: var(--text-2); }
 .queue-item .qn { width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--raised); display: grid; place-items: center; font-size: 11.5px; color: var(--muted); }
-.queue-item .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-item .qt { flex: 1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .queue-item .icon-btn { width: 28px; height: 28px; flex: none; }
 .send.queue-mode { background: color-mix(in srgb, var(--light) 22%, var(--raised)); color: var(--light); }
 .allow-row { margin: 0 0 8px; padding: 8px 10px; border-radius: var(--r-s); background: var(--hover-soft); }
