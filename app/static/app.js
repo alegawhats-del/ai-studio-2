@@ -1888,6 +1888,7 @@ function stepLabel(p) {
     case "update_plan": { const it = (p.meta && p.meta.plan) || a.items || []; return `${run ? "Обновляю план" : "Обновил план"}: ${it.filter((x) => x.status === "done").length} из ${it.length}`; }
     case "write_notes": return run ? "Записываю заметки" : "Записал заметки";
     case "use_skill": return (run ? "Открываю навык " : "Открыл навык ") + b(a.name || "");
+    case "make_pdf": return (run ? "Собираю PDF " : p.status === "error" ? "Не собрал PDF " : "Собрал PDF ") + b((p.meta && p.meta.path) || a.name || a.title || "") + (p.meta && p.meta.pages ? ` · страниц: ${p.meta.pages}` : "");
     case "share_files": return (run ? "Упаковываю: " : p.status === "error" ? "Не упаковал: " : "Отдал файлом: ") + b((p.meta && p.meta.files && p.meta.files[0] && p.meta.files[0].path) || a.archive || a.paths || "");
     case "terminal": {
       const m = p.meta || {}, where = m.title ? ` «${m.title}»` : "";
@@ -1963,7 +1964,7 @@ function renderPart(p, i, m, live) {
   if (p.status === "error" || (p.name === "run_command" && p.status === "done" && meta.exit_code)) step.classList.add("open");
   step.append(head, bodyEl);
   // отданные файлы в законченном ответе показываем внизу, под текстом (см. sharedFiles), а не среди шагов
-  if (meta.files && meta.files.length && !(p.name === "share_files" && m && m._shared)) step.appendChild(genMedia(meta.files));
+  if (meta.files && meta.files.length && !(SHARED.has(p.name) && m && m._shared)) step.appendChild(genMedia(meta.files));
   return step;
 }
 
@@ -1989,10 +1990,11 @@ function genMedia(files) {
   return grid;
 }
 
+const SHARED = new Set(["share_files", "make_pdf"]);
 // все файлы, отданные в ответе, одним блоком в конце: последняя версия каждого
 function sharedFiles(parts) {
   const by = new Map();
-  for (const p of parts) if (p.type === "tool" && p.name === "share_files" && p.status === "done") for (const f of (p.meta && p.meta.files) || []) { by.delete(f.path); by.set(f.path, f); }
+  for (const p of parts) if (p.type === "tool" && SHARED.has(p.name) && p.status === "done") for (const f of (p.meta && p.meta.files) || []) { by.delete(f.path); by.set(f.path, f); }
   if (!by.size) return null;
   const box = el("div", "part shared");
   box.append(el("div", "shared-h", by.size > 1 ? "Файлы для скачивания" : "Файл для скачивания"), genMedia([...by.values()]));
@@ -2190,7 +2192,7 @@ async function consumeStream(resp, ctx = {}) {
       body().appendChild(node);
     }
     setLiveStatus(wrap, "");
-    if (p.type === "tool" && ["write_file", "delete_file", "run_command"].includes(p.name) && p.status === "done") refreshFilesCount();
+    if (p.type === "tool" && ["write_file", "delete_file", "run_command", "make_pdf"].includes(p.name) && p.status === "done") refreshFilesCount();
     if (p.type === "tool" && p.name === "update_plan" && p.status === "done") setPlan((p.meta && p.meta.plan) || (p.args && p.args.items) || []);
     scrollBottom();
   };

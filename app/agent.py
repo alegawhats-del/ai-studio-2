@@ -250,6 +250,8 @@ def _args_public(name, args, ws=None):
         return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys", "host", "port", "username", "name", "key") if args.get(k)}
     if name == "use_skill":
         return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
+    if name == "make_pdf":
+        return {"title": str(args.get("title") or "")[:200], "name": str(args.get("name") or "")[:120], "source": str(args.get("source") or "")[:200]}
     if name == "share_files":
         return {"paths": str(args.get("paths") or ".")[:600], "archive": str(args.get("archive") or "")[:120], "secrets": bool(args.get("secrets"))}
     if name == "read_chat":
@@ -773,7 +775,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                             yield {"type": "status", "text": f"В плане не закрыто шагов: {len(todo)}, продолжаю"}
                             continue
                     # обещал файл — файл должен быть в чате
-                    if not any(p["type"] == "tool" and p["name"] == "share_files" and p.get("status") == "done" for p in parts):
+                    if not any(p["type"] == "tool" and p["name"] in ("share_files", "make_pdf") and p.get("status") == "done" for p in parts):
                         try:
                             kind = deliver.claims(step_text, strict="share_files" not in allowed)
                             found = deliver.find(ws, step_text, kind, msg["created"])

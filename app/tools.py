@@ -389,7 +389,7 @@ def share_files(ws: str, user: dict, paths, archive: str = "", secrets: bool = F
         full.append(p)
     out_dir = db.user_dir(user["id"])
     fid = _uuid.uuid4().hex
-    skipped = []
+    skipped, blank = [], []
 
     def secret(fname: str) -> bool:
         return not secrets and (fname in SHARE_SKIP_FILES or fname.endswith((".pem", ".key")) or fname.startswith(".env."))
@@ -402,6 +402,12 @@ def share_files(ws: str, user: dict, paths, archive: str = "", secrets: bool = F
         name = os.path.basename(src)
         dst = os.path.join(out_dir, f"{fid}{os.path.splitext(name)[1]}")
         shutil.copyfile(src, dst)
+        if name.lower().endswith(".pdf"):
+            try:
+                from . import docs
+                blank = docs.drop_blank(dst)  # только в копии для скачивания, файл в рабочей папке не меняется
+            except Exception:  # noqa: BLE001 — необычный PDF отдаём как есть
+                blank = []
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         count = 1
     else:
@@ -439,7 +445,68 @@ def share_files(ws: str, user: dict, paths, archive: str = "", secrets: bool = F
             raise RuntimeError("Нечего упаковывать: файлов нет" + (" (все пропущены как секреты)" if skipped else ""))
         mime = "application/zip"
     db.add_file(fid, user["id"], dst, mime, "share", name)
-    return {"fid": fid, "name": name, "mime": mime, "size": os.path.getsize(dst), "count": count, "skipped": skipped[:20]}
+    return {"fid": fid, "name": name, "mime": mime, "size": os.path.getsize(dst), "count": count, "skipped": skipped[:20], "blank": blank}
+
+
+def make_pdf(ws: str, user: dict, title: str, content: str = "", source: str = "", name: str = "", landscape=None) -> dict:
+    """Собрать PDF из markdown в оформлении студии, положить в рабочую папку и отдать карточкой."""
+    import base64
+
+    from . import docs
+
+    if source and not (content or "").strip():
+        p = safe_path(ws, source)
+        if not os.path.isfile(p) or os.path.splitext(p)[1].lower() not in (".md", ".markdown", ".txt"):
+            raise RuntimeError("source — путь к файлу .md или .txt в рабочей папке")
+        with open(p, encoding="utf-8", errors="replace") as f:
+            content = f.read(docs.MAX_CHARS + 1)
+    if not (content or "").strip():
+        raise RuntimeError("Нужен текст документа: content (markdown) или source (файл .md)")
+    if len(content) > docs.MAX_CHARS:
+        raise RuntimeError("Слишком длинный текст для одного PDF: раздели на части")
+    if re.search(r"<html|<!doctype|<style|<table", content, re.I):
+        raise RuntimeError("content — это markdown, а не HTML: заголовки ##, списки, таблицы через |. Вёрстку, шрифты и отступы делает студия")
+    err = docs.available()
+    if err:
+        raise RuntimeError(f"Сборка PDF на сервере не настроена ({err[:200]})")
+    lost, budget = [], [40 * 1024 * 1024]
+
+    def image(src: str) -> str:
+        try:
+            from urllib.parse import unquote
+            p = safe_path(ws, unquote(src))
+            mime = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}[os.path.splitext(p)[1].lower()]
+            budget[0] -= os.path.getsize(p)
+            if budget[0] < 0:
+                raise RuntimeError("картинок больше 40 МБ")
+            with open(p, "rb") as f:
+                return f"data:image/{mime};base64," + base64.b64encode(f.read()).decode()
+        except (RuntimeError, OSError, KeyError, ValueError):
+            lost.append(src[:120])
+            return ""
+
+    try:
+        doc, title = docs._build(content, title, image, landscape)
+        data, pages = doc.write_pdf(), len(doc.pages)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
+    base = re.sub(r"\.pdf$", "", os.path.basename(name or ""), flags=re.I) or title or "Документ"
+    base = re.sub(r"[^\w.\- ]+", " ", base)
+    base = " ".join(base.split())[:80].strip(" .") or "Документ"
+    rel, i = f"{base}.pdf", 1
+    while os.path.exists(os.path.join(ws, rel)):  # свою прошлую версию обновляем, чужой файл с таким именем не трогаем
+        try:
+            from pypdf import PdfReader
+            if "WeasyPrint" in str((PdfReader(os.path.join(ws, rel)).metadata or {}).get("/Producer", "")):
+                break
+        except Exception:  # noqa: BLE001
+            pass
+        i += 1
+        rel = f"{base} {i}.pdf"
+    p = safe_path(ws, rel)
+    with open(p, "wb") as f:
+        f.write(data)
+    return dict(share_files(ws, user, [rel]), pages=pages, lost=lost, rel=rel)
 
 
 def delete_file(ws: str, rel: str) -> str:
@@ -1139,7 +1206,7 @@ async def server_command(user: dict, command: str, timeout: int = 120) -> tuple:
 # Обычный чат без агента, но с выбранным репозиторием: модель читает, ищет и правит код репозитория и отправляет на GitHub.
 # Запуск команд, картинки и прочие инструменты агента остаются только в режиме агента.
 REPO_TOOLS = ("github_clone", "github_pull", "github_push", "list_files", "read_file", "search_code", "check_code",
-              "write_file", "share_files", "view_image", "update_plan", "write_notes")
+              "write_file", "share_files", "make_pdf", "view_image", "update_plan", "write_notes")
 
 
 def chat_repo(chat_id: int) -> str:
@@ -1261,6 +1328,16 @@ def _schemas(web: bool, agent: bool, can_exec: bool, github: bool = False, owner
                  "archive": ("string", "Имя архива, например shop-bot.zip; если задано, даже один файл упакуется в ZIP"),
                  "secrets": ("boolean", "true — положить и .env/ключи; только если пользователь прямо попросил")},
                 ["paths"]),
+            _fn("make_pdf", "Собрать аккуратный PDF и сразу отдать его пользователю карточкой «Скачать». Передай текст в markdown, а вёрстку (шрифты, отступы, "
+                "таблицы, рамки, номера страниц, без пустых страниц) сделает студия. Любой документ в PDF — договор, предложение, отчёт, инструкцию — "
+                "делай только так: не пиши скрипты с reportlab, fpdf, weasyprint и не печатай PDF из браузера. Исключение — если пользователь просит "
+                "особый дизайн, который текстом не передать. Правка: вызови снова с тем же name, файл обновится.",
+                {"title": ("string", "Название документа, крупно на первой странице. В content его не повторяй"),
+                 "content": ("string", "Текст в markdown: ## разделы, списки, таблицы, > [!ВАЖНО] рамки, ![подпись](картинка.png) из рабочей папки. "
+                             "Без HTML и без эмодзи. Новая страница — отдельная строка <!-- новая страница -->, только когда она правда нужна"),
+                 "source": ("string", "Вместо content: путь к готовому файлу .md в рабочей папке"),
+                 "name": ("string", "Имя файла, например «Договор подбора.pdf»; по умолчанию — название"),
+                 "landscape": ("boolean", "true — альбомная страница; для широких таблиц студия выберет сама")}, ["title"]),
         ]
         t += [
             _fn("delete_file", "Удалить файл или папку из рабочей папки. Пользователь должен подтвердить.",
@@ -1652,8 +1729,17 @@ async def execute(name: str, args: dict, ws: str, user: dict | None = None, ctx:
         text = (f"Готово: пользователь видит в чате карточку «{r['name']}» ({size}"
                 + (f", файлов: {r['count']}" if r["mime"] == "application/zip" else "") + ") с кнопкой «Скачать». "
                 + (f"Пропущены как секреты: {', '.join(r['skipped'])}. " if r["skipped"] else "")
+                + (f"В PDF были пустые страницы ({', '.join(map(str, r['blank']))}), из файла для скачивания они убраны. Документы собирай через make_pdf. " if r["blank"] else "")
                 + "Не повторяй код текстом: коротко скажи, что внутри и как запустить.")
         return text, {"files": [{"fid": r["fid"], "mime": r["mime"], "path": r["name"], "size": r["size"], "count": r["count"]}], "skipped": r["skipped"]}
+    if name == "make_pdf":
+        land = args.get("landscape")
+        r = await asyncio.to_thread(make_pdf, ws, user, str(args.get("title") or ""), str(args.get("content") or ""), str(args.get("source") or ""),
+                                    str(args.get("name") or ""), land if isinstance(land, bool) else None)
+        return (f"Готово: PDF «{r['name']}», страниц: {r['pages']}, пустых нет. Пользователь видит карточку с кнопкой «Скачать», share_files не нужен. "
+                + (f"Не нашёл картинки: {', '.join(r['lost'][:5])} — в PDF вместо них подпись. " if r["lost"] else "")
+                + "Текст документа в ответе не повторяй."), {
+                    "files": [{"fid": r["fid"], "mime": r["mime"], "path": r["name"], "size": r["size"], "count": 1}], "path": r["rel"], "pages": r["pages"]}
     if name == "write_file":
         rel = write_file(ws, args.get("path", ""), args.get("content", ""))
         return f"Файл сохранён: {rel} ({len((args.get('content') or '').encode())} байт)", {"path": rel}

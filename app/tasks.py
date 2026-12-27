@@ -158,7 +158,7 @@ def _report_of(m) -> tuple[str, list]:
     text = text or (m["content"] or "").strip()
     files = []
     for p in parts:
-        if isinstance(p, dict) and p.get("type") == "tool" and p.get("status") == "done" and p.get("name") in ("write_file", "delete_file", "share_files"):
+        if isinstance(p, dict) and p.get("type") == "tool" and p.get("status") == "done" and p.get("name") in ("write_file", "delete_file", "share_files", "make_pdf"):
             path = (p.get("meta") or {}).get("path") or (p.get("args") or {}).get("path") or (p.get("args") or {}).get("archive")
             if path:
                 files.append(("удалён " if p["name"] == "delete_file" else "отдан файлом " if p["name"] == "share_files" else "") + str(path))

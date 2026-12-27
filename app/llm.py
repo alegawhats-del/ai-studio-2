@@ -272,7 +272,7 @@ FORMAT_RULES = (
     "полный текст в markdown\n"
     "````\n"
     "В самом чате при этом только одна-две фразы, текст документа не повторяй. Просят поправить документ — выдай его целиком заново с тем же названием. "
-    "Код и файлы проекта документом не оформляй.\n"
+    "Код и файлы проекта документом не оформляй. Просят PDF: есть инструмент make_pdf — собери им; нет — дай документ и скажи нажать «PDF» над ним.\n"
     "Пользователь может прислать выделенный фрагмент: [!ВОПРОС] — ответь именно про этот фрагмент; [!ПРАВКА] — измени именно его, остальное оставь как было "
     "(документ выдай целиком, файл из рабочей папки поправь в самом файле). После метки указано, откуда фрагмент; просьба написана сразу под ним.\n"
     "Не перебарщивай: одна–три рамки на ответ, цветом только отдельные слова, а не предложения. Короткий ответ в одну-две фразы пиши просто, без рамок и заголовков. "
@@ -475,6 +475,8 @@ def actions_digest(parts, limit: int = 40) -> str:
             out.append(f"терминал {a.get('target', 'local')}: {a.get('action', 'run')} {a.get('command') or a.get('keys') or ''}".strip() + bad)
         elif n == "use_skill":
             out.append(f"открыл навык {a.get('name', '')}" + bad)
+        elif n == "make_pdf":
+            out.append("собрал PDF: " + (meta.get("path") or a.get("name") or a.get("title") or "") + bad)
         elif n == "share_files":
             out.append("отдал пользователю файлом: " + ", ".join(f.get("path", "") for f in meta.get("files") or []) + bad)
         elif n == "propose_update":
@@ -901,7 +903,7 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
     if repo and not agent:
         lines.append(
             "Это обычный чат, но пользователь выбрал для него репозиторий GitHub: работай с ним. Инструменты: github_clone, github_pull, "
-            "list_files, read_file, search_code, check_code, write_file, share_files"
+            "list_files, read_file, search_code, check_code, write_file, share_files, make_pdf"
             + (", github_push" if tools.gh_can_push(user) else "")
             + ". Изучай код через search_code и read_file, отвечай на вопросы по нему со ссылками на файл и строку. "
             "Правки вноси через write_file с полным содержимым файла (пользователь подтверждает), отправляй на GitHub через github_push, "
@@ -909,11 +911,12 @@ def system_prompt(user, web: bool, agent: bool, can_exec: bool, ws_files: list, 
         )
     if agent:
         lines.append(
-            "У тебя есть рабочая папка. Инструменты: list_files, read_file, write_file, delete_file, share_files, update_plan, write_notes"
+            "У тебя есть рабочая папка. Инструменты: list_files, read_file, write_file, delete_file, share_files, make_pdf, update_plan, write_notes"
             + (", run_command" if can_exec else "")
             + ". Когда пользователь просит создать файл, скрипт или проект, создавай файлы через write_file с полным содержимым, "
             "а в ответе коротко опиши, что сделал. Готовый результат (проект, скрипт, документ, сборку) после проверки отдай через "
             "share_files — пользователь скачает файл или ZIP-архив из чата; большой код текстом в ответ не вставляй. "
+            "Документ в PDF делай через make_pdf, а не своим скриптом: студия сама сверстает его ровно и без пустых страниц. "
             "Архив, собранный командой, пользователь сам не увидит: карточка «Скачать» появляется только после успешного share_files. "
             "Не пиши «архив готов» или «файл выдал», пока share_files не ответил «Готово». "
             "Если у проекта есть свой репозиторий GitHub и пользователь просит отправить, используй github_push. Создание и удаление файлов пользователь подтверждает, если не разрешил это всегда в проекте. "
