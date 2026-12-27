@@ -3488,7 +3488,11 @@ document.addEventListener("keydown", (e) => {  // Esc сначала закры�
 /* ============ ширина панелей документа и файлов ============ */
 $$(".pane-resize").forEach((h) => {
   const id = h.dataset.pane, panel = $("#" + id), root = document.documentElement.style, key = `ap_${id}_w`, min = id === "doc" ? 340 : 300;
-  const limit = () => (id === "doc" ? innerWidth - (document.body.classList.contains("chats-pinned") && innerWidth >= 1040 ? 672 : 400) : innerWidth > 1100 ? innerWidth - 700 : innerWidth - 60);
+  const limit = () => {
+    const B = document.body.classList, work = B.contains("work-open") && innerWidth > 860 ? $("#work").getBoundingClientRect().width : 0;
+    if (id === "doc") return innerWidth - work - (B.contains("chats-pinned") && innerWidth >= (work ? 1760 : 1040) ? 672 : 400);
+    return work ? innerWidth - work - (innerWidth >= 1760 ? 700 : 0) : innerWidth > 1100 ? innerWidth - 700 : innerWidth - 60;
+  };
   const set = (w) => { const v = Math.round(Math.max(min, Math.min(limit(), w))); root.setProperty(`--${id}-w`, v + "px"); return v; };
   const save = (v) => { try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch (_) {} };
   let saved = 0; try { saved = Number(localStorage.getItem(key)) || 0; } catch (_) {}
