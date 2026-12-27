@@ -3366,6 +3366,20 @@ async function previewFile(path) {
 function closeSidebar() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 $("#menuBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("open"); };
 $("#scrim").onclick = $("#sideClose").onclick = closeSidebar;
+/* закрепить список чатов рядом с открытым документом: стоит на месте, а не выезжает поверх. Выбор помнит этот браузер */
+function pinChats(on) {
+  document.body.classList.toggle("chats-pinned", on);
+  const b = $("#sidePin");
+  b.setAttribute("aria-pressed", on);
+  b.title = on ? "Открепить список чатов" : "Закрепить список чатов";
+  b.setAttribute("aria-label", b.title);
+}
+$("#sidePin").onclick = () => {
+  const on = !document.body.classList.contains("chats-pinned");
+  pinChats(on); closeSidebar();
+  try { on ? localStorage.setItem("ap_chats_pin", "1") : localStorage.removeItem("ap_chats_pin"); } catch (_) {}
+};
+{ let on = false; try { on = localStorage.getItem("ap_chats_pin") === "1"; } catch (_) {} pinChats(on); }
 document.addEventListener("keydown", (e) => {  // Esc сначала закрывает список, а не останавливает ответ
   if (e.key === "Escape" && $("#sidebar").classList.contains("open") && $("#modal").hidden && $("#dialog").hidden) { e.stopImmediatePropagation(); closeSidebar(); }
 }, true);
@@ -3373,7 +3387,7 @@ document.addEventListener("keydown", (e) => {  // Esc сначала закры�
 /* ============ ширина панелей документа и файлов ============ */
 $$(".pane-resize").forEach((h) => {
   const id = h.dataset.pane, panel = $("#" + id), root = document.documentElement.style, key = `ap_${id}_w`, min = id === "doc" ? 340 : 300;
-  const limit = () => (id === "doc" ? innerWidth - 400 : innerWidth > 1100 ? innerWidth - 700 : innerWidth - 60);
+  const limit = () => (id === "doc" ? innerWidth - (document.body.classList.contains("chats-pinned") && innerWidth >= 1040 ? 672 : 400) : innerWidth > 1100 ? innerWidth - 700 : innerWidth - 60);
   const set = (w) => { const v = Math.round(Math.max(min, Math.min(limit(), w))); root.setProperty(`--${id}-w`, v + "px"); return v; };
   const save = (v) => { try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch (_) {} };
   let saved = 0; try { saved = Number(localStorage.getItem(key)) || 0; } catch (_) {}

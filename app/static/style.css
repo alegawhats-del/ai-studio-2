@@ -147,7 +147,8 @@ textarea.field { height: auto; padding: 12px 14px; resize: vertical; line-height
 .chat-item .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .chat-item input { flex: 1; min-width: 0; height: 28px; background: var(--lacquer); border: 1px solid var(--line); border-radius: 7px; padding: 0 8px; font-size: 14px; outline: 0; }
 .chat-item .acts { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; padding-left: 18px; opacity: 0; pointer-events: none; transition: opacity .12s var(--ease); background: linear-gradient(90deg, transparent, var(--panel) 16px); }
-.chat-item:hover .acts, .chat-item.active .acts, .chat-item:focus-within .acts { opacity: 1; pointer-events: auto; }
+.chat-item:hover .acts, .chat-item.active .acts, .chat-item:focus-within .acts { opacity: 1; }
+.chat-item:hover .acts .icon-btn, .chat-item.active .acts .icon-btn, .chat-item:focus-within .acts .icon-btn { pointer-events: auto; }
 .chat-item:hover .acts { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--panel), var(--text) 5%) 16px); }
 .chat-item.active .acts { background: linear-gradient(90deg, transparent, var(--raised) 16px); }
 .chat-item .acts .icon-btn { width: 28px; height: 28px; border-radius: 7px; }
@@ -681,6 +682,16 @@ body.pane-resizing, body.pane-resizing * { cursor: col-resize !important; user-s
 body.pane-resizing .app, body.pane-resizing .doc, body.pane-resizing .files { transition: none !important; }
 @media (max-width: 760px) { .pane-resize { display: none; } }
 @media (min-width: 761px) { body.doc-open .app { grid-template-columns: minmax(0, 1fr) auto; } }
+/* список чатов закреплён рядом с документом; на узком окне трём колонкам тесно, там он по-прежнему выезжает */
+.side-pin { display: none; margin-left: auto; }
+@media (min-width: 1040px) {
+  body.doc-open .side-pin { display: inline-grid; }
+  body.chats-pinned .side-pin { color: var(--light); }
+  body.doc-open.chats-pinned { --doc-fit: max(340px, min(var(--doc-w), calc(100vw - 672px))); }
+  body.doc-open.chats-pinned .app { grid-template-columns: 272px minmax(0, 1fr) auto; }
+  body.doc-open.chats-pinned .sidebar { position: static; width: auto; transform: none; visibility: visible; box-shadow: none; transition: none; }
+  body.doc-open.chats-pinned .scrim, body.doc-open.chats-pinned .only-mobile { display: none; }
+}
 .quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .msg:not(.last) .quick { display: none; }
 .toast { pointer-events: none; }
