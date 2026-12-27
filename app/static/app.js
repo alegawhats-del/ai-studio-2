@@ -721,6 +721,7 @@ function closeDoc() {
   const d = $("#doc");
   d.classList.remove("open");
   doc.key = "";
+  closeSidebar();
   document.body.classList.remove("doc-open");
   hideCmt();
   setTimeout(() => { if (!d.classList.contains("open")) d.hidden = true; }, 300);
@@ -3278,6 +3279,34 @@ async function previewFile(path) {
 function closeSidebar() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 $("#menuBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("open"); };
 $("#scrim").onclick = $("#sideClose").onclick = closeSidebar;
+document.addEventListener("keydown", (e) => {  // Esc сначала закрывает список, а не останавливает ответ
+  if (e.key === "Escape" && $("#sidebar").classList.contains("open") && $("#modal").hidden && $("#dialog").hidden) { e.stopImmediatePropagation(); closeSidebar(); }
+}, true);
+
+/* ============ ширина панелей документа и файлов ============ */
+$$(".pane-resize").forEach((h) => {
+  const id = h.dataset.pane, panel = $("#" + id), root = document.documentElement.style, key = `ap_${id}_w`, min = id === "doc" ? 340 : 300;
+  const limit = () => (id === "doc" ? innerWidth - 400 : innerWidth > 1100 ? innerWidth - 700 : innerWidth - 60);
+  const set = (w) => { const v = Math.round(Math.max(min, Math.min(limit(), w))); root.setProperty(`--${id}-w`, v + "px"); return v; };
+  const save = (v) => { try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch (_) {} };
+  let saved = 0; try { saved = Number(localStorage.getItem(key)) || 0; } catch (_) {}
+  if (saved) root.setProperty(`--${id}-w`, saved + "px");  // если окно уже сохранённой ширины, лишнее срежет CSS
+  h.title = "Потяни, чтобы изменить ширину. Двойной клик — как было";
+  h.tabIndex = 0; h.setAttribute("role", "separator"); h.setAttribute("aria-orientation", "vertical"); h.setAttribute("aria-label", "Ширина панели");
+  h.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    e.preventDefault();
+    const x0 = e.clientX, w0 = panel.getBoundingClientRect().width; let w = 0;
+    h.setPointerCapture(e.pointerId);
+    document.body.classList.add("pane-resizing");
+    const move = (ev) => { if (w || Math.abs(ev.clientX - x0) > 2) w = set(w0 + x0 - ev.clientX); };
+    const up = () => { h.removeEventListener("pointermove", move); document.body.classList.remove("pane-resizing"); if (w) save(w); };
+    h.addEventListener("pointermove", move);
+    h.addEventListener("lostpointercapture", up, { once: true });
+  });
+  h.addEventListener("dblclick", () => { root.removeProperty(`--${id}-w`); save(0); });
+  h.addEventListener("keydown", (e) => { const d = { ArrowLeft: 32, ArrowRight: -32 }[e.key]; if (d) { e.preventDefault(); save(set(panel.getBoundingClientRect().width + d)); } });
+});
 
 /* ============ лайтбокс и клавиши ============ */
 function openLightbox(url) { const lb = $("#lightbox"); $("img", lb).src = url; lb.hidden = false; }

@@ -78,7 +78,7 @@
 
   <main class="main">
     <header class="topbar">
-      <button id="menuBtn" class="icon-btn only-mobile" aria-label="Меню" data-icon="menu"></button>
+      <button id="menuBtn" class="icon-btn only-mobile" title="Список чатов" aria-label="Список чатов" data-icon="menu"></button>
       <div id="faceTop" class="face-top" title="Студия"></div>
       <button id="projChip" class="proj-chip" hidden><span data-icon="layers"></span><span id="projChipName"></span></button>
       <div id="chatTitle" class="chat-title">Новый чат</div>
@@ -132,6 +132,7 @@
   </main>
 
   <aside id="files" class="files" aria-label="Файлы чата">
+    <div class="pane-resize" data-pane="files"></div>
     <header class="files-head">
       <button id="filesBack" class="icon-btn" aria-label="К списку" data-icon="back" hidden></button>
       <div id="filesTitle" class="files-title">Файлы чата</div>
@@ -163,6 +164,7 @@
 
 <!-- документ: предпросмотр, PDF, комментарии к фрагментам -->
 <aside id="doc" class="doc" aria-label="Документ" hidden>
+  <div class="pane-resize" data-pane="doc"></div>
   <header class="doc-head">
     <input id="docTitle" name="ap-doc-title" autocomplete="off" aria-autocomplete="none" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other" class="doc-title" aria-label="Название документа" placeholder="Название документа">
     <button id="docCopy" class="icon-btn" type="button" title="Скопировать текст" aria-label="Скопировать текст" data-icon="copy"></button>
