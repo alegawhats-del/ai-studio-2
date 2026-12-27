@@ -132,21 +132,6 @@ def _gen_key():
     return priv, pub
 
 
-def _check_key(priv: str) -> str:
-    """Проверить вставленный приватный ключ и вернуть его публичную часть."""
-    from cryptography.hazmat.primitives import serialization
-
-    data = priv.strip().encode() + b"\n"
-    try:
-        k = serialization.load_ssh_private_key(data, password=None)
-    except Exception:  # noqa: BLE001
-        try:
-            k = serialization.load_pem_private_key(data, password=None)
-        except Exception as e:  # noqa: BLE001
-            raise ValueError("Не похоже на приватный SSH-ключ без пароля (нужно содержимое файла вроде id_ed25519)") from e
-    return k.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode() + " ai-studio"
-
-
 def save_server(user_id: int, data: dict, sid=None) -> dict:
     name = (data.get("name") or "").strip()
     host = (data.get("host") or "").strip()
@@ -169,8 +154,15 @@ def save_server(user_id: int, data: dict, sid=None) -> dict:
         priv, pub = _gen_key()
         fields.update(key_enc=_enc(priv), pub=pub)
     elif key_mode == "paste" and (data.get("private_key") or "").strip():
-        pub = _check_key(data["private_key"])
-        fields.update(key_enc=_enc(data["private_key"].strip() + "\n"), pub=pub)
+        from . import sshkeys
+        priv, pub = sshkeys.normalize(data["private_key"], data.get("passphrase") or "")
+        fields.update(key_enc=_enc(priv), pub=pub)
+    elif key_mode == "saved":
+        from . import sshkeys
+        k = sshkeys.get(user_id, data.get("key_id")) if data.get("key_id") else None
+        if not k:
+            raise ValueError("Этого ключа уже нет: выбери другой")
+        fields.update(key_enc=k["key_enc"], pub=k["pub"])
     if sid:
         sets = ", ".join(f"{k}=?" for k in fields)
         if _is_owner(user_id):  # главный администратор может править и серверы сотрудников
@@ -179,7 +171,7 @@ def save_server(user_id: int, data: dict, sid=None) -> dict:
             db.ex(f"UPDATE servers SET {sets} WHERE id=? AND user_id=?", (*fields.values(), sid, user_id))
     else:
         if "key_enc" not in fields:
-            raise ValueError("Нужен ключ: сгенерируй новый или вставь свой приватный ключ")
+            raise ValueError("Нужен ключ: загрузи свой или создай новый")
         sid = db.ex(f"INSERT INTO servers({', '.join(fields)}, user_id, created) VALUES({', '.join('?' * len(fields))}, ?, ?)",
                     (*fields.values(), user_id, time.time()))
     return _pub(db.q1("SELECT * FROM servers WHERE id=?", (sid,)))
@@ -206,14 +198,26 @@ def _keyfile(srv) -> str:
     return p
 
 
+def clean_run():
+    """После аварийной остановки могли остаться расшифрованные временные ключи: при запуске студии убираем их."""
+    run = os.path.join(SSH_DIR, "run")
+    for f in os.listdir(run) if os.path.isdir(run) else []:
+        try:
+            os.remove(os.path.join(run, f))
+        except OSError:
+            pass
+
+
 def _ssh_base(srv, keyfile: str) -> list:
     os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
     # ControlMaster: терминал, туннели превью и проверки идут внутри ОДНОГО TCP-подключения к серверу,
     # чтобы не занимать лишние подключения (у многих серверов их лимит — одно)
+    # В имени сокета — отпечаток ключа: с другим ключом чужим открытым подключением не воспользоваться
+    tag = hashlib.sha256(" ".join((srv["pub"] or "").split()[:2]).encode()).hexdigest()[:6]
     return ["ssh", "-i", keyfile, "-p", str(srv["port"]), "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={os.path.join(SSH_DIR, 'known_hosts')}",
             "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15",
-            "-o", "ControlMaster=auto", "-o", f"ControlPath={os.path.join(SSH_DIR, 'cm-%C')}", "-o", "ControlPersist=120"]
+            "-o", "ControlMaster=auto", "-o", f"ControlPath={os.path.join(SSH_DIR, f'cm{tag}%C')}", "-o", "ControlPersist=120"]
 
 
 async def install_key(user_id: int, sid: int, password: str) -> str:
@@ -672,6 +676,27 @@ async def _settle(s: Session, start: int, wait: float, min_wait: float = 0.6):
     return False, False
 
 
+NO_ACCESS = ("Для первого подключения нужен SSH-ключ пользователя (key — название загруженного ключа) или пароль (password). Загруженных ключей нет: "
+             "попроси пользователя прикрепить файл ключа скрепкой в чате или загрузить его в «Серверы» → «Загрузить SSH-ключ».")
+
+
+def _plain_err(e) -> str:
+    return str(e).split("\n\nКлюч не принят:")[0]
+
+
+def _pick_key(user_id: int, name: str, has_other: bool):
+    """Какой загруженный ключ взять: названный; если не назван и другого способа войти нет — единственный."""
+    from . import sshkeys
+
+    have = sshkeys.names(user_id)
+    if name.strip():
+        k = sshkeys.get(user_id, name=name)
+        if not k:
+            raise RuntimeError(f"Нет загруженного SSH-ключа «{name}». " + ("Есть: " + ", ".join(f"«{n}»" for n in have) if have else NO_ACCESS))
+        return k
+    return sshkeys.get(user_id, name=have[0]) if len(have) == 1 and not has_other else None
+
+
 async def ai_connect(user: dict, args: dict) -> tuple[str, dict]:
     """ИИ подключает сервер по данным, которые пользователь дал в чате: адрес, логин и пароль (или приватный ключ).
     Сервер сохраняется в «Серверах» пользователя с ключом студии; пароль используется один раз и нигде не хранится."""
@@ -680,8 +705,9 @@ async def ai_connect(user: dict, args: dict) -> tuple[str, dict]:
     port = int(args.get("port") or 22)
     password = str(args.get("password") or "")
     pkey = str(args.get("private_key") or "").strip()
+    saved = _pick_key(user["id"], str(args.get("key") or ""), bool(password or pkey))
     if not host:
-        raise RuntimeError("Для connect нужен host (адрес сервера), username и password или private_key")
+        raise RuntimeError("Для connect нужен host (адрес сервера), username и key (название загруженного ключа) или password")
     existing = next((r for r in db.q("SELECT * FROM servers WHERE user_id=?", (user["id"],))
                      if r["host"].lower() == host.lower() and r["username"] == username and int(r["port"]) == port), None)
     if existing and ai_blocked(existing["id"]):
@@ -694,27 +720,35 @@ async def ai_connect(user: dict, args: dict) -> tuple[str, dict]:
                     f"Работай на нём: action=run, target=\"{name}\"."), {"action": "connect", "target": f"srv:{sid}", "title": name}
         except ValueError:
             pass
-        if pkey:
-            save_server(user["id"], {"name": name, "host": host, "port": port, "username": username, "auto": existing["auto"],
-                                     "note": existing["note"], "key_mode": "paste", "private_key": pkey}, sid)
+        if pkey or saved:
+            try:
+                save_server(user["id"], {"name": name, "host": host, "port": port, "username": username, "auto": existing["auto"], "note": existing["note"],
+                                         "key_mode": "saved" if saved else "paste", "key_id": saved and saved["id"], "private_key": pkey}, sid)
+            except ValueError as e:
+                raise RuntimeError(str(e))
     else:
         base = re.sub(r"[^\w .\-]", "", str(args.get("name") or host), flags=re.U).strip()[:40] or "Сервер"
         name, i = base, 1
         while db.q1("SELECT 1 FROM servers WHERE user_id=? AND lower(name)=lower(?)", (user["id"], name)):
             i += 1
             name = f"{base[:36]} {i}"
-        if not pkey and not password:
-            raise RuntimeError("Для первого подключения нужен пароль (password) или приватный ключ (private_key) из сообщения пользователя")
+        if not pkey and not saved and not password:
+            from . import sshkeys
+            have = sshkeys.names(user["id"])
+            if have:
+                raise RuntimeError("Не указано, чем входить. Загруженные SSH-ключи: " + ", ".join(f"«{n}»" for n in have) + ". Передай key; какой подходит, спроси у пользователя, наугад не перебирай.")
+            raise RuntimeError(NO_ACCESS)
         try:
             srv = save_server(user["id"], {"name": name, "host": host, "port": port, "username": username, "auto": False,
                                            "note": "Добавлен ИИ по данным из чата",
-                                           "key_mode": "paste" if pkey else "generate", "private_key": pkey})
+                                           "key_mode": "saved" if saved else "paste" if pkey else "generate",
+                                           "key_id": saved and saved["id"], "private_key": pkey})
         except ValueError as e:
             raise RuntimeError(str(e))
         sid = srv["id"]
-    if not pkey:
+    if not pkey and not saved:
         if not password:
-            raise RuntimeError("Для первого подключения нужен пароль (password) или приватный ключ (private_key) из сообщения пользователя")
+            raise RuntimeError(NO_ACCESS)
         try:
             await install_key(user["id"], sid, password)
         except ValueError as e:
@@ -724,8 +758,18 @@ async def ai_connect(user: dict, args: dict) -> tuple[str, dict]:
     try:
         info = await test_server(user["id"], sid)
     except ValueError as e:
+        if saved or pkey:  # чужой для сервера ключ не оставляем: новый сервер убираем, у старого возвращаем прежний ключ
+            if existing:
+                db.ex("UPDATE servers SET key_enc=?, pub=? WHERE id=?", (existing["key_enc"], existing["pub"], sid))
+            else:
+                db.ex("DELETE FROM servers WHERE id=?", (sid,))
+            what = f"SSH-ключу «{saved['name']}»" if saved else "ключу"
+            raise RuntimeError(f"Не удалось войти на {username}@{host}:{port} по {what}: {_plain_err(e)}"
+                               + (f"\nЕсли сервер не знает этот ключ, его публичную часть нужно добавить на сервер в ~/.ssh/authorized_keys:\n{saved['pub']}"
+                                  if saved and "Permission denied" in str(e) else ""))
         raise RuntimeError(f"Сервер добавлен как «{name}», но вход по ключу не прошёл: {e}")
-    return (f"Подключено: {username}@{host}:{port}, сохранён в «Серверах» как «{name}». Пароль не сохранён, дальше вход по ключу студии.\n{info}\n"
+    how = f"Вход по SSH-ключу пользователя «{saved['name']}»." if saved else "Вход по ключу пользователя." if pkey else "Пароль не сохранён, дальше вход по ключу студии."
+    return (f"Подключено: {username}@{host}:{port}, сохранён в «Серверах» как «{name}». {how}\n{info}\n"
             f"Теперь работай на нём: action=run, target=\"{name}\"."), {"action": "connect", "target": f"srv:{sid}", "title": name}
 
 
@@ -906,8 +950,13 @@ def server_auto(user_id: int, target: str) -> bool:
 def describe(user: dict, owner: bool) -> str:
     """Строка для системного промта: какие терминалы доступны."""
     ts = targets(user, owner)
-    connect = ("Если пользователь дал в чате адрес сервера и логин с паролем (или ключ) и просит что-то сделать на сервере — "
-               "подключись сам: terminal action=connect (host, username, password, port), потом action=run с target — именем сервера. "
+    from . import sshkeys
+
+    keys = sshkeys.names(user["id"])
+    connect = ("Если пользователь дал адрес сервера и просит что-то сделать на нём — "
+               "подключись сам: terminal action=connect (host, username, port и key — название SSH-ключа, либо password), потом action=run с target — именем сервера. "
+               + ("Загруженные SSH-ключи пользователя: " + ", ".join(f"«{n}»" for n in keys) + ". Входи по ключу, если пользователь не сказал иначе; содержимое ключа тебе не нужно и недоступно. " if keys else "")
+               + "Нужен вход по ключу, а ключа нет — попроси прикрепить файл ключа скрепкой: студия сохранит его зашифрованным. Не проси присылать ключ текстом. "
                "Не пиши пользователю скрипты, чтобы он выполнял их сам, и не говори, что у тебя нет SSH: он у тебя есть. ")
     if not ts:
         return "Общий терминал (инструмент terminal): твои SSH-подключения к серверам пользователя, их видно в панели «Терминал». " + connect

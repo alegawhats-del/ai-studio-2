@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, tasks, term, tools, totp, voice
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, sshkeys, tasks, term, tools, totp, voice
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -86,6 +86,7 @@ async def _resume_chats(mids: list):
 @asynccontextmanager
 async def lifespan(app):
     interrupted = _close_interrupted()
+    term.clean_run()
     comfy.resume_jobs()
     cloud.start()
     wd = asyncio.create_task(_queue_watchdog())
@@ -1450,8 +1451,10 @@ class ServerIn(BaseModel):
     username: str = "root"
     auto: bool = False
     note: str = ""
-    key_mode: str = ""      # generate — создать новый ключ, paste — вставить свой, пусто — оставить как есть
+    key_mode: str = ""      # generate — создать новый ключ, paste — вставить свой, saved — загруженный, пусто — оставить как есть
     private_key: str = ""
+    passphrase: str = ""    # пароль от вставленного ключа, нигде не хранится
+    key_id: int = 0         # saved — взять загруженный ключ
 
 
 def _exec_user(u):
@@ -1470,7 +1473,7 @@ async def servers_list(u=Depends(current_user)):
 async def servers_add(data: ServerIn, u=Depends(current_user)):
     _exec_user(u)
     try:
-        s = term.save_server(u["id"], data.model_dump())
+        s = await asyncio.to_thread(term.save_server, u["id"], data.model_dump())
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"server": s, "servers": term.servers(u["id"])}
@@ -1482,7 +1485,7 @@ async def servers_edit(sid: int, data: ServerIn, u=Depends(current_user)):
     if not term.server(u["id"], sid):
         raise HTTPException(404, "Нет такого сервера")
     try:
-        s = term.save_server(u["id"], data.model_dump(), sid)
+        s = await asyncio.to_thread(term.save_server, u["id"], data.model_dump(), sid)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"server": s, "servers": term.servers(u["id"])}
@@ -1493,6 +1496,34 @@ async def servers_delete(sid: int, u=Depends(current_user)):
     _exec_user(u)
     term.delete_server(u["id"], sid)
     return {"servers": term.servers(u["id"])}
+
+
+class SshKeyIn(BaseModel):
+    name: str = ""
+    private_key: str
+    passphrase: str = ""
+
+
+@app.get("/api/ssh-keys")
+async def ssh_keys_list(u=Depends(current_user)):
+    return {"keys": sshkeys.listing(u["id"])}
+
+
+@app.post("/api/ssh-keys")
+async def ssh_keys_add(data: SshKeyIn, u=Depends(current_user)):
+    try:
+        k = await asyncio.to_thread(sshkeys.add, u["id"], data.name, data.private_key, data.passphrase)
+    except sshkeys.NeedPassphrase as e:
+        return {"need_passphrase": True, "text": str(e)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"key": k, "keys": sshkeys.listing(u["id"])}
+
+
+@app.delete("/api/ssh-keys/{kid}")
+async def ssh_keys_delete(kid: int, u=Depends(current_user)):
+    sshkeys.delete(u["id"], kid)
+    return {"keys": sshkeys.listing(u["id"])}
 
 
 class ServerAiIn(BaseModel):

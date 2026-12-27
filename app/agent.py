@@ -247,7 +247,7 @@ def _args_public(name, args, ws=None):
         return {"paths": str(args.get("paths") or "")[:600]}
     if name == "terminal":
         # пароль и ключ для connect в интерфейс и историю не попадают
-        return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys", "host", "port", "username", "name") if args.get(k)}
+        return {k: str(args.get(k) or "")[:600] for k in ("action", "target", "command", "keys", "host", "port", "username", "name", "key") if args.get(k)}
     if name == "use_skill":
         return {"name": str(args.get("name") or "")[:60], "file": str(args.get("file") or "")[:80]}
     if name == "share_files":

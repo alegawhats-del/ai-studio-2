@@ -1895,6 +1895,7 @@ function stepLabel(p) {
       const srv = tg.startsWith("srv:") || (!!tg && !["local", "root", "workspace", "папка", "server", "сервер студии"].includes(tg));
       const act = (a.action || "run").toLowerCase();
       const hint = srv && run ? " — не подключайся к этому серверу из другой программы, пока ИИ работает" : "";
+      if (act === "connect") return (run ? "Подключаюсь к серверу " : p.status === "error" ? "Не подключился к серверу " : "Подключился к серверу ") + b(m.title || a.name || a.host || "") + (a.key ? ` по ключу «${esc(a.key)}»` : "") + (run ? hint : "");
       if (act === "read") return (run ? "Смотрю терминал" : "Посмотрел терминал") + where;
       if (act === "open" || act === "list") return (run ? "Открываю терминал" : "Открыл терминал") + where + hint;
       if (act === "keys" || act === "key" || act === "send") return (run ? "Нажимаю в терминале" : "Нажал в терминале") + where + ": " + b(a.keys || a.text || "");
@@ -2028,7 +2029,7 @@ function renderApproval(p, m) {
   head.innerHTML = icon(txt[0]) + `<span>${esc(txt[1])}</span>`;
   box.appendChild(head);
   if (p.name === "github_push") box.appendChild(el("pre", "", `папка: ${a.path || ""}\nкоммит: ${a.message || ""}${a.branch ? "\nветка: " + a.branch : ""}`));
-  else if (p.name === "terminal") box.appendChild(el("pre", "", a.command || (a.keys ? "клавиши: " + a.keys : a.action || "")));
+  else if (p.name === "terminal") box.appendChild(el("pre", "", a.action === "connect" ? `подключиться: ${a.username || "root"}@${a.host || ""}${a.port ? ":" + a.port : ""}` + (a.key ? `\nSSH-ключ: ${a.key}` : "") : a.command || (a.keys ? "клавиши: " + a.keys : a.action || "")));
   else if (p.name === "run_command" || p.name === "server_command") box.appendChild(el("pre", "", a.command || ""));
   else if (p.name === "user_rules" && a.text) box.appendChild(el("pre", "", a.text));
   else if (/^mcp_/.test(p.name)) box.appendChild(el("pre", "", JSON.stringify(a, null, 2).slice(0, 3000)));
@@ -2872,8 +2873,44 @@ function uploadXHR(fd, onProgress) {
     x.send(fd);
   });
 }
+/* SSH-ключ никогда не уходит в чат вложением или текстом: модель увидела бы его целиком. Сохраняем в «Серверы», модели достаётся только название */
+const isSshKey = (t) => /^PuTTY-User-Key-File-\d+:/m.test(t) || (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(t) && !/-----BEGIN CERTIFICATE-----/.test(t));
+async function addSshKey(text, fileName = "") {
+  const guess = fileName.replace(/\.(ppk|pem|key|txt)$/i, "").replace(/[^\p{L}\p{N}_ .@()-]/gu, " ").trim().slice(0, 40);
+  const name = await dialog({ text: "Это приватный SSH-ключ. Студия сохранит его зашифрованным: ИИ сможет входить по нему на твои серверы, но сам ключ не увидит. Как его назвать?", input: guess || "Мой ключ", ok: "Сохранить ключ" });
+  if (name === null) return null;
+  let passphrase = "";
+  for (;;) {
+    const r = await api("/api/ssh-keys", { json: { name, private_key: text, passphrase } });
+    if (!r.need_passphrase) {
+      toast(r.key.existed ? `Этот ключ уже загружен как «${r.key.name}»` : `Ключ «${r.key.name}» сохранён`);
+      return r.key;
+    }
+    passphrase = await dialog({ text: passphrase ? "Пароль не подошёл. Попробуй ещё раз" : "Ключ защищён паролем. Введи пароль от ключа: он нужен один раз и не сохраняется", input: "", inputType: "password", ok: "Открыть ключ" });
+    if (!passphrase) return null;
+  }
+}
+async function keyToChat(text, fileName) {
+  try {
+    const k = await addSshKey(text, fileName);
+    if (!k) return toast("Ключ не сохранён и в чат не прикреплён");
+    const at = input.value.trimEnd();
+    input.value = (at ? at + "\n" : "") + `Входи по SSH-ключу «${k.name}». Сервер: `;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  } catch (e) { toast(e.message, true); }
+}
 async function uploadFiles(files) {
   files = Array.from(files);
+  if (state.mode === "text") {
+    const rest = [];
+    for (const f of files) {
+      const t = f.size <= 20000 && !isImageFile(f) ? await f.text().catch(() => "") : "";
+      if (isSshKey(t)) await keyToChat(t, f.name); else rest.push(f);
+    }
+    files = rest;
+    if (!files.length) return;
+  }
   if (state.mode !== "text") {
     const imgs = files.filter(isImageFile);
     if (imgs.length !== files.length) toast("В этом режиме прикрепляются только изображения", true);
@@ -2906,10 +2943,12 @@ async function uploadFiles(files) {
   }
 }
 $("#attachBtn").onclick = () => { $("#fileInput").accept = state.mode === "text" ? "" : "image/*,.heic,.heif"; $("#fileInput").click(); };
-$("#fileInput").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
+$("#fileInput").onchange = (e) => { const fs = Array.from(e.target.files); e.target.value = ""; uploadFiles(fs); };
 input.addEventListener("paste", (e) => {
   const files = Array.from(e.clipboardData.items || []).filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
-  if (files.length) { e.preventDefault(); uploadFiles(files); }
+  if (files.length) { e.preventDefault(); uploadFiles(files); return; }
+  const t = e.clipboardData.getData("text/plain") || "";
+  if (t.length <= 20000 && state.mode === "text" && isSshKey(t)) { e.preventDefault(); keyToChat(t, ""); }
 });
 const mainEl = $(".main");
 let dragDepth = 0;

@@ -275,6 +275,21 @@
   /* ---------------- СЕРВЕРЫ (SSH) ---------------- */
   const Servers = (function () {
     function open() { openSheet([{ id: "servers", label: "Серверы", render }], "servers"); }
+    /* выбрать файл ключа на компьютере и сохранить его. Возвращает ключ или null */
+    function pickKey() {
+      return new Promise((resolve) => {
+        const f = el("input"); f.type = "file"; f.className = "key-file"; f.hidden = true;
+        document.body.append(f);
+        f.oncancel = () => { f.remove(); resolve(null); };
+        f.onchange = async () => {
+          const file = f.files[0]; f.remove();
+          if (!file) return resolve(null);
+          if (file.size > 20000) { toast("Слишком большой файл: это не SSH-ключ", true); return resolve(null); }
+          try { resolve(await addSshKey(await file.text(), file.name)); } catch (e) { toast(e.message, true); resolve(null); }
+        };
+        f.click();
+      });
+    }
     async function render(b) {
       b.innerHTML = "";
       if (!state.me.is_owner) {
@@ -284,7 +299,8 @@
       }
       b.append(el("p", "muted", "Серверы, к которым ИИ и ты подключаетесь по SSH из панели «Терминал». Ключ хранится на сервере студии в зашифрованном виде и в разговор с моделью не попадает. Команды ИИ на сервере подтверждаешь ты, если не включить «без подтверждений»."));
       let d;
-      try { d = await api("/api/servers"); } catch (e) { b.append(el("div", "muted", e.message)); return; }
+      let keys = [];
+      try { [d, { keys }] = await Promise.all([api("/api/servers"), api("/api/ssh-keys")]); } catch (e) { b.append(el("div", "muted", e.message)); return; }
       const list = el("div", "srv-list");
       const form = (srv) => {
         const box = el("div", "srv-form");
@@ -295,17 +311,38 @@
         const user = el("input", "field"); user.value = srv ? srv.username : "root";
         const mode = el("select", "field");
         if (srv) mode.append(new Option("Ключ: оставить как есть", ""));
-        mode.append(new Option("Ключ: создать новый (покажу публичную часть)", "generate"), new Option("Ключ: вставить свой приватный", "paste"));
+        for (const k of keys) mode.append(new Option(`Ключ: «${k.name}»`, "key:" + k.id));
+        mode.append(new Option("Ключ: загрузить из файла…", "file"), new Option("Ключ: создать новый (покажу публичную часть)", "generate"), new Option("Ключ: вставить текстом", "paste"));
+        if (!keys.length && !srv) mode.value = "generate";
+        let last = mode.value;
         const key = el("textarea", "field mono-field"); key.rows = 5; key.placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----\n…"; key.hidden = true;
-        mode.onchange = () => { key.hidden = mode.value !== "paste"; };
+        mode.onchange = async () => {
+          if (mode.value === "file") {
+            mode.value = last;
+            const k = await pickKey();
+            if (k) {
+              if (![...mode.options].some((o) => o.value === "key:" + k.id)) mode.prepend(new Option(`Ключ: «${k.name}»`, "key:" + k.id));
+              mode.value = "key:" + k.id;
+            }
+          }
+          last = mode.value;
+          key.hidden = mode.value !== "paste";
+        };
         const auto = el("label", "task-auto"); const cb = el("input"); cb.type = "checkbox"; cb.checked = !!(srv && srv.auto);
         auto.append(cb, el("span", "", "Команды ИИ на этом сервере без подтверждения"));
         const note = el("input", "field"); note.value = srv ? srv.note : ""; note.placeholder = "Заметка: что за сервер (необязательно)";
         const row = el("div", "srv-grid"); row.append(f("Имя", name), f("Адрес", host), f("Порт", port), f("Пользователь", user));
         const save = btn("Сохранить", async () => {
           const payload = { name: name.value, host: host.value, port: Number(port.value || 22), username: user.value, auto: cb.checked, note: note.value, key_mode: mode.value, private_key: key.value };
+          if (mode.value.startsWith("key:")) Object.assign(payload, { key_mode: "saved", key_id: Number(mode.value.slice(4)), private_key: "" });
+          const send = () => srv ? api(`/api/servers/${srv.id}`, { method: "PUT", json: payload }) : api("/api/servers", { json: payload });
           try {
-            const r = srv ? await api(`/api/servers/${srv.id}`, { method: "PUT", json: payload }) : await api("/api/servers", { json: payload });
+            const r = await send().catch(async (e) => {
+              if (payload.key_mode !== "paste" || !/под паролем/.test(e.message)) throw e;
+              payload.passphrase = await dialog({ text: "Ключ защищён паролем. Введи пароль от ключа: он нужен один раз и не сохраняется", input: "", inputType: "password", ok: "Открыть ключ" });
+              if (!payload.passphrase) throw e;
+              return send();
+            });
             toast("Сервер сохранён");
             await render(b);
             Term.refreshTargets();
@@ -317,7 +354,27 @@
         box.append(row, mode, key, auto, note, acts);
         return box;
       };
-      b.append(btn("+ Добавить сервер", () => { list.prepend(form(null)); }, "btn btn-sm"));
+      const top = el("div", "task-acts");
+      top.append(btn("+ Добавить сервер", () => { list.prepend(form(null)); }, "btn btn-sm"),
+        btn("+ Загрузить SSH-ключ", async () => { if (await pickKey()) render(b); }, "btn btn-sm"));
+      b.append(top);
+      if (keys.length) {
+        const kl = el("div", "key-list");
+        kl.append(el("h4", "form-h", "Мои SSH-ключи"));
+        for (const k of keys) {
+          const row = el("div", "key-row"), g = el("div", "key-g");
+          g.append(el("b", "", k.name), el("span", "", `${k.kind} · ${k.fingerprint.slice(0, 19)}…` + (k.servers.length ? ` · серверы: ${k.servers.join(", ")}` : "")));
+          row.append(g,
+            btn("Публичная часть", () => navigator.clipboard.writeText(k.pub).then(() => toast("Публичная часть скопирована")), "btn btn-sm btn-ghost", "Скопировать строку для ~/.ssh/authorized_keys"),
+            btn("Удалить", async () => {
+              const used = k.servers.length ? ` Серверы, куда он уже добавлен (${k.servers.join(", ")}), продолжат по нему работать: чтобы закрыть и их, удали сам сервер.` : "";
+              if (!(await dialog({ text: `Удалить ключ «${k.name}» из студии?${used}`, ok: "Удалить", danger: true }))) return;
+              try { await api(`/api/ssh-keys/${k.id}`, { method: "DELETE" }); render(b); } catch (e) { toast(e.message, true); }
+            }, "btn btn-sm btn-danger"));
+          kl.append(row);
+        }
+        b.append(kl);
+      }
       let headed = false;
       for (const s of d.servers) {
         if (s.foreign && !headed) { headed = true; list.append(el("h4", "form-h", "Серверы сотрудников")); }
