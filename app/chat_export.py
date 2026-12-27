@@ -9,7 +9,7 @@ import threading
 import time
 import zipfile
 
-from . import db, tools
+from . import db, paste, tools
 
 log = logging.getLogger("aistudio.export")
 
@@ -107,7 +107,7 @@ def _write_chat(z: zipfile.ZipFile, chat: dict, prefix: str = "", seen: dict | N
             links.append(f"- Прикреплено: [{name}]({rel})" if rel else f"- Прикреплено: {name} (файл не найден)")
         if m["role"] == "user":
             if m.get("content"):
-                out.append(m["content"])
+                out.append(paste.plain(m["content"]))
                 out.append("")
         else:
             parts = m.get("parts") or []

@@ -894,8 +894,89 @@ function quoteCard(kind, src, text, note) {
   if (note) c.appendChild(el("div", "q-n", note));
   return c;
 }
-/* сообщение пользователя: фрагменты — карточками, остальное обычным текстом */
+/* ----- большой вставленный текст: карточка над полем ввода, по нажатию открывается и правится -----
+   В сообщении он лежит блоком <вставка №1 · 96 строк> … </вставка №1> (то же читает сервер, app/paste.py) */
+state.pastes = [];
+const PASTE_CHARS = 1500, PASTE_LINES = 20;
+const pasteRx = () => /^<вставка №(\d+)([^\n>]*)>\n([\s\S]*?)(?:\n<\/вставка №\1>[ \t]*(?=\n|$(?![\s\S]))|$(?![\s\S]))/gm;
+const isBigText = (t) => t.length >= PASTE_CHARS || t.trim().split("\n").length >= PASTE_LINES;
+const linesOf = (t) => t.split("\n").length;
+function plural(n, one, few, many) { const a = n % 100, b = n % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b > 1 && b < 5 ? few : many; }
+const pasteSize = (t) => { const n = linesOf(t); return n > 1 ? `${n} ${plural(n, "строка", "строки", "строк")}` : `${t.length} ${plural(t.length, "знак", "знака", "знаков")}`; };
+function pastesText(list) {
+  let n = 0;
+  return list.map((t) => {
+    do n++; while (list.some((x) => x.includes(`</вставка №${n}>`)));  // такая же метка внутри текста не оборвёт блок
+    return `<вставка №${n} · ${pasteSize(t)}>\n${t}\n</вставка №${n}>`;
+  }).join("\n\n");
+}
+function splitPastes(content) {
+  const list = [];
+  const rest = (content || "").replace(pasteRx(), (_, n, info, t) => { list.push(t); return ""; });
+  return { list, rest: list.length ? rest.replace(/\n{3,}/g, "\n\n").trim() : rest };
+}
+const unpaste = (content) => (content || "").replace(pasteRx(), (_, n, info, t) => t);
+function pasteCard(text, onOpen, onRemove, info) {
+  const c = el("div", "paste-card"), b = el("button", "paste-main");
+  b.type = "button";
+  b.title = onRemove ? "Открыть и отредактировать" : "Открыть";
+  b.append(el("span", "paste-t", (text.split("\n").find((l) => l.trim()) || "").trim().slice(0, 200)), el("span", "paste-n", "Вставлено · " + (info || pasteSize(text))));
+  b.onclick = onOpen;
+  c.appendChild(b);
+  if (onRemove) c.appendChild(iconBtn("x", "Убрать вставленный текст", onRemove, "icon-btn paste-x"));
+  return c;
+}
+function renderPasteRow(row, list, changed) {
+  row.innerHTML = "";
+  list.forEach((t, i) => row.appendChild(pasteCard(t, () => openPaste(t, {
+    save: (v) => { if (v.trim()) list[i] = v; else list.splice(i, 1); changed(); },
+    remove: () => { list.splice(i, 1); changed(); },
+  }), () => { list.splice(i, 1); changed(); })));
+}
+function renderPastes() {
+  renderPastes0();
+  updateSendBtn();
+  saveDraft();
+}
+const renderPastes0 = () => renderPasteRow($("#pasteRow"), state.pastes, () => { renderPastes(); input.focus(); });
+function openPaste(text, edit) {
+  openSheet([{ id: "paste", label: "Вставленный текст", render: (b) => {
+    const ta = el("textarea", "field paste-edit"), info = el("span", "sub"), row = el("div", "paste-acts");
+    ta.value = text; ta.readOnly = !edit; ta.spellcheck = false;
+    ta.setAttribute("aria-label", "Вставленный текст");
+    const count = () => { info.textContent = `${pasteSize(ta.value)}${linesOf(ta.value) > 1 ? ` · ${ta.value.length.toLocaleString("ru")} ${plural(ta.value.length, "знак", "знака", "знаков")}` : ""}`; };
+    const bt = (label, cls, fn) => { const x = el("button", "btn btn-sm " + cls, label); x.type = "button"; x.onclick = fn; return x; };
+    count();
+    ta.oninput = count;
+    row.append(info);
+    if (edit) {
+      const save = () => { closeSheet(); edit.save(ta.value); };
+      ta.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } };
+      row.append(bt("Убрать", "btn-ghost", () => { closeSheet(); edit.remove(); }), bt("Отмена", "btn-ghost", closeSheet), bt("Сохранить", "btn-accent", save));
+    } else row.append(bt("Скопировать", "btn-accent", () => copyText(ta.value)));
+    b.append(ta, row);
+    if (!coarse) { ta.focus(); ta.setSelectionRange(0, 0); ta.scrollTop = 0; }
+  } }]);
+}
+/* сообщение пользователя: вставки и фрагменты — карточками, остальное обычным текстом */
 function fillQuoted(box, content) {
+  const rx = pasteRx();
+  if (!rx.test(content || "")) return fillFragments(box, content);
+  rx.lastIndex = 0;
+  let at = 0, m, row = null;
+  const text = (t) => { t = t.replace(/^\n+|\s+$/g, ""); if (t) { row = null; box.appendChild(fillFragments(el("div", "q-text"), t)); } };
+  while ((m = rx.exec(content))) {
+    text(content.slice(at, m.index));
+    if (!row) { row = el("div", "paste-row"); box.appendChild(row); }
+    const body = m[3];
+    row.appendChild(pasteCard(body, () => openPaste(body), null, m[2].replace(/^[\s·]+/, "")));
+    at = m.index + m[0].length;
+  }
+  text(content.slice(at));
+  box.classList.add("has-q");
+  return box;
+}
+function fillFragments(box, content) {
   const lines = (content || "").split("\n");
   if (!lines.some((l) => /^>/.test(l))) { box.textContent = content || ""; return box; }
   let plain = [], i = 0;
@@ -938,6 +1019,10 @@ applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark"
 
 /* ============ очередь сообщений ============ */
 state.queue = [];
+function queueText(content) {
+  const { list, rest } = splitPastes(content);
+  return list.length ? (rest ? rest + " " : "") + `[вставленный текст${list.length > 1 ? ": " + list.length : ""}]` : rest;
+}
 async function loadQueue() {
   const id = state.chatId;
   if (!id) return setQueue([]);
@@ -967,7 +1052,7 @@ function setQueue(items, busy) {
   bar.appendChild(head);
   state.queue.forEach((q, i) => {
     const row = el("div", "queue-item");
-    const t = el("span", "qt", (q.mode !== "text" ? ({ image: "Фото: ", video: "Видео: " }[q.mode] || "") : "") + ((q.content || "").replace(/^>\s*\[!(\p{L}+)\].*\n(?:>.*\n?)+/gmu, (_, w) => w[0] + w.slice(1).toLowerCase() + " к фрагменту. ").trim() || "без текста") + (q.files ? ` · файлов: ${q.files}` : ""));
+    const t = el("span", "qt", (q.mode !== "text" ? ({ image: "Фото: ", video: "Видео: " }[q.mode] || "") : "") + (queueText(q.content).replace(/^>\s*\[!(\p{L}+)\].*\n(?:>.*\n?)+/gmu, (_, w) => w[0] + w.slice(1).toLowerCase() + " к фрагменту. ").trim() || "без текста") + (q.files ? ` · файлов: ${q.files}` : ""));
     const x = iconBtn("x", "Убрать из очереди", async () => {
       try { const r = await api(`/api/chats/${state.chatId}/queue/${i}`, { method: "DELETE" }); setQueue(r.queue); } catch (e) { toast(e.message, true); }
     });
@@ -988,7 +1073,8 @@ function setQueue(items, busy) {
 function showPendingNote(chatId, text) {
   const wrap = state.liveId && state.chatId === chatId && $(`.msg.assistant[data-id="${state.liveId}"]`);
   if (!wrap) return toast("Отправлено модели");
-  const got = (wrap._msg && wrap._msg.parts || []).some((p) => p.type === "user_note" && Date.now() / 1000 - (p.t || 0) < 5 && (p.text || "").startsWith(text));
+  const own = splitPastes(text).rest;  // вставки в очереди сокращены, сравниваем свои слова
+  const got = (wrap._msg && wrap._msg.parts || []).some((p) => p.type === "user_note" && Date.now() / 1000 - (p.t || 0) < 5 && splitPastes(p.text).rest.startsWith(own));
   if (got) return;
   const n = el("div", "part user-note pending");
   n.append(el("div", "un-label", "Отправлено. Если модель сейчас пишет файл или выполняет команду, ответит сразу после"), fillQuoted(el("div", "un-text"), text));
@@ -1682,7 +1768,7 @@ function renderUser(m) {
   }
   if (m.content) wrap.appendChild(fillQuoted(el("div", "bubble"), m.content));
   const acts = el("div", "actions");
-  if (m.content) acts.appendChild(iconBtn("copy", "Скопировать запрос", (e) => copyText(m.content, e.currentTarget)));
+  if (m.content) acts.appendChild(iconBtn("copy", "Скопировать запрос", (e) => copyText(unpaste(m.content), e.currentTarget)));
   acts.appendChild(iconBtn("edit", "Изменить и отправить заново", () => startEdit(wrap)));
   wrap.appendChild(acts);
   return wrap;
@@ -1695,13 +1781,16 @@ async function startEdit(wrap) {
   if ($(".edit-box", wrap)) return;
   const box = el("div", "edit-box");
   const ta = el("textarea", "field");
-  ta.value = m.content || "";
+  const { list: pastes, rest } = splitPastes(m.content), pasteBox = el("div", "paste-row");
+  const drawPastes = () => renderPasteRow(pasteBox, pastes, drawPastes);
+  drawPastes();
+  ta.value = rest;
   ta.rows = Math.min(10, Math.max(2, ta.value.split("\n").length));
   const row = el("div", "row");
   const cancel = el("button", "btn btn-ghost btn-sm", "Отмена");
   const save = el("button", "btn btn-accent btn-sm", "Отправить");
   row.append(cancel, save);
-  box.append(ta, row);
+  box.append(pasteBox, ta, row);
   if (bubble) bubble.hidden = true;
   $(".actions", wrap).hidden = true;
   wrap.insertBefore(box, $(".actions", wrap));
@@ -1710,7 +1799,7 @@ async function startEdit(wrap) {
   cancel.onclick = close;
   ta.onkeydown = (e) => { if (e.key === "Escape") close(); if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save.click(); };
   save.onclick = async () => {
-    const content = ta.value.trim();
+    const content = [pastesText(pastes), ta.value.trim()].filter(Boolean).join("\n\n");
     if (!content && !(m.attachments || []).length) return;
     removeAfter(wrap);
     m.content = content;
@@ -2099,7 +2188,7 @@ function poll(mid) {
 /* ----- поток ответа ----- */
 function updateSendBtn() {
   const s = $("#sendBtn");
-  const queue = state.busy && (input.value.trim() || state.quotes.length);
+  const queue = state.busy && (input.value.trim() || state.quotes.length || state.pastes.length);
   s.classList.toggle("queue-mode", !!queue);
   s.innerHTML = icon(queue ? "plus" : state.busy ? "stop" : "up");
   s.title = queue ? "Поставить в очередь (Enter)" : state.busy ? "Остановить" : "Отправить";
@@ -2789,6 +2878,7 @@ function saveDraft() {
   if (!draftFor) return;
   try { if (input.value.trim()) localStorage.setItem(draftFor, input.value); else localStorage.removeItem(draftFor);
     if (state.quotes.length) localStorage.setItem(draftFor + ":q", JSON.stringify(state.quotes)); else localStorage.removeItem(draftFor + ":q"); } catch (_) {}
+  try { if (state.pastes.length) localStorage.setItem(draftFor + ":p", JSON.stringify(state.pastes)); else localStorage.removeItem(draftFor + ":p"); } catch (_) {}
 }
 function restoreDraft() {
   let v = "";
@@ -2797,8 +2887,10 @@ function restoreDraft() {
   input.value = v;
   let q = [];
   try { q = JSON.parse(localStorage.getItem(draftFor + ":q") || "[]").filter((x) => x && QK[x.kind] && x.text); } catch (_) {}
-  state.quotes = q;
-  renderQuotes();
+  let ps = [];
+  try { ps = JSON.parse(localStorage.getItem(draftFor + ":p") || "[]").filter((x) => typeof x === "string" && x); } catch (_) {}
+  state.quotes = q; state.pastes = ps;
+  renderQuotes(); renderPastes0();
   autosize();
   updateSendBtn();
 }
@@ -2813,7 +2905,7 @@ input.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   // Enter отправляет (или ставит в очередь), Shift+Enter — новая строка. На телефоне Enter — новая строка, Ctrl+Enter — отправить
   // пока модель отвечает: Ctrl/Cmd+Enter — отправить вне очереди, сразу
-  if (state.busy && (e.ctrlKey || e.metaKey) && (input.value.trim() || state.quotes.length || state.attachments.length)) { e.preventDefault(); send(true); return; }
+  if (state.busy && (e.ctrlKey || e.metaKey) && (input.value.trim() || state.quotes.length || state.pastes.length || state.attachments.length)) { e.preventDefault(); send(true); return; }
   if ((!e.shiftKey && !coarse) || e.ctrlKey || e.metaKey) { e.preventDefault(); onSendClick(); }
 });
 
@@ -2946,11 +3038,19 @@ async function uploadFiles(files) {
 }
 $("#attachBtn").onclick = () => { $("#fileInput").accept = state.mode === "text" ? "" : "image/*,.heic,.heif"; $("#fileInput").click(); };
 $("#fileInput").onchange = (e) => { const fs = Array.from(e.target.files); e.target.value = ""; uploadFiles(fs); };
+let plainPaste = false;
+addEventListener("keydown", (e) => { if (e.code === "KeyV") plainPaste = e.shiftKey && (e.ctrlKey || e.metaKey); }, true);
+addEventListener("keyup", () => { plainPaste = false; }, true);
 input.addEventListener("paste", (e) => {
   const files = Array.from(e.clipboardData.items || []).filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
   if (files.length) { e.preventDefault(); uploadFiles(files); return; }
   const t = e.clipboardData.getData("text/plain") || "";
-  if (t.length <= 20000 && state.mode === "text" && isSshKey(t)) { e.preventDefault(); keyToChat(t, ""); }
+  if (t.length <= 20000 && state.mode === "text" && isSshKey(t)) { e.preventDefault(); keyToChat(t, ""); return; }
+  if (state.mode !== "text" || plainPaste || !isBigText(t)) return;  // Ctrl+Shift+V вставляет прямо в поле
+  e.preventDefault();
+  state.pastes.push(t.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, ""));
+  renderPastes();
+  input.focus();
 });
 const mainEl = $(".main");
 let dragDepth = 0;
@@ -2969,15 +3069,15 @@ async function ensureChat() {
   renderChats();
   return c.id;
 }
-function onSendClick() { if (state.busy && !input.value.trim() && !state.attachments.length && !state.quotes.length) stopReply(); else send(); }
+function onSendClick() { if (state.busy && !input.value.trim() && !state.attachments.length && !state.quotes.length && !state.pastes.length) stopReply(); else send(); }
 $("#sendBtn").onclick = onSendClick;
 
 async function send(now = false) {
   if (state.attachments.some((a) => a.loading)) return toast("Файл ещё загружается");
   setTimeout(maybeAskNotify, 1500);
-  const typed = input.value.trim(), quotes = state.mode === "text" ? state.quotes : [];
-  if (quotes.length && !typed && !quotes.some((q) => q.note)) { input.focus(); return toast("Напиши, что сделать с фрагментом"); }
-  const content = [quotesText(quotes), typed].filter(Boolean).join("\n\n");
+  const typed = input.value.trim(), quotes = state.mode === "text" ? state.quotes : [], pastes = state.mode === "text" ? state.pastes : [];
+  if (quotes.length && !typed && !pastes.length && !quotes.some((q) => q.note)) { input.focus(); return toast("Напиши, что сделать с фрагментом"); }
+  const content = [quotesText(quotes), pastesText(pastes), typed].filter(Boolean).join("\n\n");
   const attachments = state.attachments.filter((a) => a.id).map((a) => a.id);
   const mode = state.mode;
   if (!content && !(mode === "text" && attachments.length)) return input.focus();
@@ -2992,7 +3092,7 @@ async function send(now = false) {
   const enqueue = async () => {
     try {
       const r = await api(`/api/chats/${chatId}/queue`, { json: { mode, content, attachments, options } });
-      input.value = ""; autosize(); try { localStorage.removeItem(draftKey(null)); } catch (_) {} draftFor = draftKey(chatId); state.quotes = []; renderQuotes();
+      input.value = ""; autosize(); try { localStorage.removeItem(draftKey(null)); } catch (_) {} draftFor = draftKey(chatId); state.quotes = []; state.pastes = []; renderQuotes(); renderPastes();
       state.attachments = []; renderAttachments(); updateSendBtn();
       state.repoDirty = false; state.pendingRepo = "";
       setQueue(r.queue);
@@ -3005,20 +3105,21 @@ async function send(now = false) {
   if (state.busy || (chat && (chat.busy || chat.queued)) || (state.queue && state.queue.length)) return enqueue();
   input.value = ""; autosize();
   try { localStorage.removeItem(draftKey(chatId)); localStorage.removeItem(draftKey(null)); } catch (_) {}
-  try { localStorage.removeItem(draftKey(null) + ":q"); } catch (_) {}
+  try { for (const k of [":q", ":p"]) localStorage.removeItem(draftKey(null) + k); } catch (_) {}
   draftFor = draftKey(chatId);
   if (quotes.length) { state.quotes = []; renderQuotes(); }
+  if (pastes.length) { state.pastes = []; renderPastes(); }
   state.attachments = []; renderAttachments();
   state.repoDirty = false; state.pendingRepo = "";
   const res = await runReply((signal) => fetch(`/api/chats/${chatId}/send`, postJSON({ mode, content, attachments, options }, signal)), { quiet409: true });
   if (res && res.busy) {
     // сервер уже отвечает в этом чате (страница ещё не успела об этом узнать): ставим в очередь вместо ошибки
-    input.value = typed; state.quotes = quotes; state.attachments = keep;
+    input.value = typed; state.quotes = quotes; state.pastes = pastes; state.attachments = keep;
     await enqueue();
     setTimeout(() => { if (state.chatId === chatId && !state.busy) openChat(chatId); }, 400);
     return;
   }
-  if (res && res.failed) { input.value = typed; state.quotes = quotes; renderQuotes(); autosize(); saveDraft(); state.attachments = keep; renderAttachments(); return; }
+  if (res && res.failed) { input.value = typed; state.quotes = quotes; state.pastes = pastes; renderQuotes(); renderPastes(); autosize(); saveDraft(); state.attachments = keep; renderAttachments(); return; }
   loadChats().then(() => { const c = state.chats.find((x) => x.id === chatId); if (c && state.chatId === chatId) $("#chatTitle").textContent = c.title; renderProjChip(); });
   if (state.projectId) loadProjects();
   loadPlan();
@@ -4635,7 +4736,7 @@ async function renderChatView(body, u, c) {
     const steps = (m.parts || []).filter((x) => x.type === "tool");
     for (const st of steps) { const s2 = el("div", "sub ro-step"); s2.innerHTML = stepLabel(st); d.appendChild(s2); }
     const text = m.role === "user" ? m.content : splitThink(m.content || "").text;
-    if (text) { const t = el("div", "md"); if (m.role === "user") t.textContent = text; else { const c = splitActs(text); renderMarkdown(t, c.text); if (c.acts.length) t.appendChild(actsBlock(c.acts, `ro${m.id}`)); } d.appendChild(t); }
+    if (text) { const t = el("div", "md"); if (m.role === "user") fillQuoted(t, text); else { const c = splitActs(text); renderMarkdown(t, c.text); if (c.acts.length) t.appendChild(actsBlock(c.acts, `ro${m.id}`)); } d.appendChild(t); }
     if (m.error) d.appendChild(el("div", "sub bad-text", m.error));
     box.appendChild(d);
   }

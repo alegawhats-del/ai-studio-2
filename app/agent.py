@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, plan as planner, sched, selfupdate, term, tools
+from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, paste, plan as planner, sched, selfupdate, term, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -549,7 +549,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             pass
         calls = []
         since_plan = since_compass = 0
-        goal_text = (db.get_message(job["user_mid"]) or {}).get("content") or ""
+        goal_text = paste.brief((db.get_message(job["user_mid"]) or {}).get("content") or "", 20000)
         last_sig, repeats = "", 0
         _step = 0
         toolcall_retries = 0
@@ -875,7 +875,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         um = db.get_message(job["user_mid"]) or {}
                         nudge.append(f"Ты в проекте «{p.get('name', '')}»"
                                      + (f" (репозиторий {p['repo']})" if p.get("repo") else "")
-                                     + ". Работай только в его папке и над текущей задачей: «" + (um.get("content") or "")[:300] + "».")
+                                     + ". Работай только в его папке и над текущей задачей: «" + paste.brief(um.get("content") or "", 300) + "».")
                     if nudge:
                         trace.append({"role": "user", "content": "[Напоминание системы] " + "\n".join(nudge)})
                     since_plan = since_compass = 0
@@ -901,7 +901,7 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                 last_text = next((p["text"] for p in reversed(parts) if p["type"] == "text"), "")
                 ask = [
                     {"role": "system", "content": llm.ROLE_PROMPTS["architect"]},
-                    {"role": "user", "content": "Задача пользователя:\n" + (um.get("content") or "")[:6000]
+                    {"role": "user", "content": "Задача пользователя:\n" + paste.brief(um.get("content") or "", 6000)
                      + "\n\nТвой план:\n" + job["analysis"][:8000]
                      + "\n\nДействия Агента: " + (llm.actions_digest(parts, 80) or "нет")
                      + "\n\nПлан с отметками: " + (planner.lines(tools.get_plan_notes(tctx)[0]) or "нет")

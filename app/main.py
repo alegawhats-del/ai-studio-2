@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, skills, sshkeys, tasks, term, tools, totp, voice
+from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, paste, skills, sshkeys, tasks, term, tools, totp, voice
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -1072,7 +1072,7 @@ def _save_user_message(chat, data, u, content):
         if "repo" in (data.options or {}):
             db.ex("UPDATE chats SET repo=? WHERE id=?", (str(data.options.get("repo") or "").strip(), chat_id))
     if (db.get_chat_any(chat_id) or {}).get("title") == "Новый чат":
-        t = content.replace("\n", " ") or {"image": "Фото", "video": "Видео"}.get(data.mode, "Чат")
+        t = paste.title(content).replace("\n", " ") or {"image": "Фото", "video": "Видео"}.get(data.mode, "Чат")
         db.rename_chat(chat_id, t[:60])
     umid = db.add_message(chat_id, "user", data.mode, content, data.attachments, _clean_options(data.mode, data.options))
     return db.get_message(umid)
@@ -1103,7 +1103,11 @@ def chat_busy(chat_id: int) -> bool:
 
 
 def _queue_public(items):
-    return [{"content": it["content"][:400], "mode": it["mode"], "files": len(it.get("attachments") or []), "t": it.get("t")} for it in items]
+    def short(t):
+        typed, found = paste.split(t)
+        return paste.preview(t)[:4000] if found and len(typed) <= 2000 and len(found) <= 10 else typed[:400]
+
+    return [{"content": short(it["content"]), "mode": it["mode"], "files": len(it.get("attachments") or []), "t": it.get("t")} for it in items]
 
 
 async def _dequeue(chat_id: int):
