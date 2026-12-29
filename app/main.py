@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, paste, skills, sshkeys, tasks, term, tools, totp, voice
+from . import agent, autoanswer, backup, cloud, comfy, db, diag, docs, gpu, llm, mcp, openai_api, preview, sched, selfupdate, paste, skills, sshkeys, tasks, term, tools, totp, voice
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "aistudio_session"
@@ -93,7 +93,9 @@ async def lifespan(app):
     tk = asyncio.create_task(tasks.loop(_start_task, _models_ready))
     rs = asyncio.create_task(_resume_chats(interrupted))
     bk = asyncio.create_task(backup.auto_loop())
+    aa = asyncio.create_task(autoanswer.loop(_auto_answer))
     yield
+    aa.cancel()
     wd.cancel()
     term.close_all()
     tk.cancel()
@@ -190,6 +192,7 @@ def _public_user(u):
         "view_chats": can_view_chats(u),
         "face": "neon" if tools.cfg("face_mask") == "neon" else "particles",
         "llm_model": llm.LLM_MODEL,
+        "auto_answer": autoanswer.minutes(u["id"]),
     }
 
 
@@ -249,12 +252,15 @@ async def me(u=Depends(current_user)):
 class MeIn(BaseModel):
     instructions: str | None = None
     github_token: str | None = None
+    auto_answer: int | None = None  # через сколько минут студия сама отвечает на вопрос модели; 0 — не отвечать
 
 
 @app.put("/api/me")
 async def update_me(data: MeIn, u=Depends(current_user)):
     if data.instructions is not None:
         db.set_user_flag(u["id"], "instructions", data.instructions[:6000])
+    if data.auto_answer is not None:
+        autoanswer.set_minutes(u["id"], data.auto_answer)
     if data.github_token is not None:
         tok = data.github_token.strip()
         if tok and not re.match(r"^[A-Za-z0-9_]{20,255}$", tok):
@@ -975,6 +981,8 @@ def _clean_options(mode: str, options: dict) -> dict:
             out["think"] = o["think"]
         if o.get("route") in ("architect", "agent") and llm.SPLIT:
             out["route"] = o["route"]  # иначе «авто»: Архитектор планирует и проверяет, Агент делает
+        if o.get("force_do"):
+            out["force_do"] = True  # нажата «Сделать это»: тип запроса не угадываем
         if o.get("voice"):
             out["voice"] = True  # сообщение сказано в голосовом чате: отвечать коротко, без разметки
         return out
@@ -1142,6 +1150,27 @@ async def _dequeue(chat_id: int):
 def _last_reply_id(chat_id: int):
     r = db.q1("SELECT id FROM messages WHERE chat_id=? AND role='assistant' AND mode='text' ORDER BY id DESC LIMIT 1", (chat_id,))
     return r["id"] if r else None
+
+
+async def _auto_answer(row: dict):
+    """Пользователь не ответил на вопрос модели вовремя: отвечаем рекомендованным вариантом от его имени, с теми же настройками чата."""
+    u, chat = db.get_user(row["user_id"]), db.get_chat_any(row["chat_id"])
+    last = db.q1("SELECT id FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1", (row["chat_id"],))
+    if not u or not chat or not last or last["id"] != row["amid"] or chat_busy(chat["id"]):
+        log.info("auto answer skipped chat=%s msg=%s: чат удалён или пользователь уже ответил", row["chat_id"], row["amid"])
+        return
+    asked = db.get_message(row["amid"])
+    db.update_message(row["amid"], touch=False, parts=[p for p in asked["parts"] or [] if p.get("type") != "auto_answer"])
+    data = SendIn(mode="text", content=row["text"], options=dict(asked["options"] or {}, force_do=True))
+    um = _save_user_message(chat, data, u, row["text"])
+    await _reply(chat, u, um)
+
+
+@app.delete("/api/messages/{mid}/auto-answer")
+async def cancel_auto_answer(mid: int, u=Depends(current_user)):
+    _own_message(mid, u)
+    autoanswer.cancel(mid, u["id"])
+    return {"ok": True}
 
 
 async def _start_task(t: dict):

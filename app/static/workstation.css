@@ -450,3 +450,12 @@ html[data-theme="light"] { --t-red: #B3261E; --t-amber: #855300; --t-green: #116
 .ask-card.live .ask-opt, .msg:not(:last-child) .ask-opt { pointer-events: none; }
 .msg:not(:last-child) .ask-opt:not([aria-pressed="true"]) { opacity: .6; }
 .msg:not(:last-child) .ask-send, .msg:not(:last-child) .ask-form { display: none; }
+
+/* «только ответил» с кнопкой «Сделать это» и таймер автоответа на вопрос */
+.lock-line, .auto-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.lock-go { color: var(--text); border: 1px solid var(--line); }
+.lock-go:hover { border-color: var(--light); }
+.auto-line { padding: 8px 12px; border: 1px dashed color-mix(in srgb, var(--t-violet) 40%, var(--line)); border-radius: 10px; color: var(--text); }
+.auto-line .ico { flex: none; width: 15px; height: 15px; color: var(--t-violet); }
+.auto-t { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.msg:not(:last-child) .lock-go, .msg:not(:last-child) .auto-line { display: none; }

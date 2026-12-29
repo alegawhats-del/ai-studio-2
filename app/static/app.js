@@ -123,6 +123,7 @@ const ICONS = {
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
   reply: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
 };
 function icon(name, cls = "ico") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -2074,7 +2075,48 @@ function renderPart(p, i, m, live) {
   }
   if (p.type === "user_note") {
     const n = el("div", "part user-note");
-    n.append(el("div", "un-label", "Ты дописал во время ответа"), fillQuoted(el("div", "un-text"), p.text));
+    n.append(el("div", "un-label", p.auto ? "Автоответ студии: ты не на связи, выбраны рекомендованные варианты" : "Ты дописал во время ответа"), fillQuoted(el("div", "un-text"), p.text));
+    return n;
+  }
+  if (p.type === "lock") {
+    // это был вопрос, обсуждение или «ознакомься»: модель ничего не меняла. Одна кнопка — и она берётся за дело
+    const n = el("div", "part lock-line"), look = p.kind === "look";
+    n.appendChild(el("span", "", look ? "Только ознакомился, ничего не менял." : p.kind === "talk" ? "Только обсуждаем, я ничего не менял." : "Только ответил, ничего не менял."));
+    const b = el("button", "btn btn-sm btn-ghost lock-go", look ? "Приступай" : "Сделать это");
+    b.type = "button";
+    b.title = "Модель возьмётся за работу: сможет менять файлы и выполнять команды";
+    b.onclick = () => { state.forceDo = true; sendQuick(look ? "Приступай к работе" : "Сделай это"); };
+    n.appendChild(b);
+    return n;
+  }
+  if (p.type === "auto_answer") {
+    // таймер автоответа: не ответишь на вопрос — студия выберет рекомендованный вариант и работа пойдёт дальше
+    const n = el("div", "part auto-line"), t = el("span", "auto-t"), b = el("button", "btn btn-sm btn-ghost", "Не отвечать за меня");
+    const pick = (p.picks || []).map((x) => `«${x}»`).join(", ");
+    const tick = () => {
+      if (!n.isConnected && n._on) return clearInterval(n._timer);
+      n._on = n.isConnected;
+      const left = Math.round(p.due - Date.now() / 1000);
+      if (left > 0) { t.textContent = `Не ответишь — через ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} отвечу сам: ${pick}`; return; }
+      t.textContent = `Отвечаю сам: ${pick}`;
+      b.hidden = true;
+      clearInterval(n._timer);
+      // ответ отправляет сервер, даже если вкладка закрыта; открытой вкладке показываем его
+      const cid = state.chatId;
+      setTimeout(() => { if (n.isConnected && state.chatId === cid && !state.busy) openChat(cid); }, 14000);
+    };
+    b.type = "button";
+    b.onclick = async () => {
+      try { await api(`/api/messages/${m.id}/auto-answer`, { method: "DELETE" }); } catch (e) { return toast(e.message, true); }
+      clearInterval(n._timer);
+      m.parts = (m.parts || []).filter((x) => x !== p);
+      n.remove();
+      toast("Хорошо, жду твоего ответа");
+    };
+    n.innerHTML = icon("clock");
+    n.append(t, b);
+    n._timer = setInterval(tick, 1000);
+    tick();
     return n;
   }
   if (p.type === "text") {
@@ -3139,7 +3181,8 @@ async function send(now = false) {
   const mode = state.mode;
   if (!content && !(mode === "text" && attachments.length)) return input.focus();
   const o = state.opts;
-  const options = mode === "text" ? Object.assign({ web: true, agent: o.agent, style: o.style, think: o.think }, state.repoDirty || (!state.chatId && state.pendingRepo) ? { repo: chatRepo() } : {}, window.Voice && Voice.active ? { voice: true, think: "fast" } : {})
+  const forceDo = state.forceDo; state.forceDo = false;
+  const options = mode === "text" ? Object.assign({ web: true, agent: o.agent, style: o.style, think: o.think }, forceDo ? { force_do: true } : {}, state.repoDirty || (!state.chatId && state.pendingRepo) ? { repo: chatRepo() } : {}, window.Voice && Voice.active ? { voice: true, think: "fast" } : {})
     : mode === "image" ? { aspect: o.aspect, quality: o.quality, count: o.count, enhance: o.enhance }
     : { aspect: o.aspect, duration: o.duration, enhance: o.enhance };
   let chatId;
@@ -3628,12 +3671,32 @@ function switchBtn(on, onChange) {
 $("#settingsBtn").onclick = () => openSheet([
   { id: "instr", label: "Мои инструкции", render: renderInstructions },
   { id: "notify", label: "Уведомления", render: renderNotify },
+  { id: "auto", label: "Автоответ", render: renderAutoAnswer },
   { id: "github", label: "GitHub", render: renderGithub },
   { id: "sec", label: "Вход и защита", render: renderSecurity },
   { id: "voice", label: "Голос", render: (b) => Voice.renderSettings(b) },
   { id: "mychats", label: "Мои чаты", render: renderMyChats },
   { id: "api", label: "API", render: renderApi },
 ]);
+/* автоответ на вопрос модели: чтобы работа не стояла всю ночь из-за одного вопроса */
+function renderAutoAnswer(body) {
+  body.innerHTML = "";
+  const f = el("div", "form"), g = el("div", "");
+  body.appendChild(f);
+  f.appendChild(el("p", "help", "Модель задала вопрос и ждёт. Если ты не ответил за это время, студия сама выберет рекомендованный вариант (он в карточке первый), и работа пойдёт дальше. Удобно, когда даёшь задачу на ночь."));
+  g.append(el("div", "", "Отвечать за меня"), el("div", "sub", "Под вопросом виден таймер и кнопка «Не отвечать за меня»"));
+  const cur = Number(state.me.auto_answer || 0), list = [0, 2, 5, 10, 15, 30, 60];
+  if (!list.includes(cur)) list.push(cur);
+  f.append(g, dropdown({
+    value: String(cur), cls: "field dd-field", title: "Через сколько отвечать за меня",
+    options: list.sort((a, b) => a - b).map((v) => [String(v), v ? `Через ${v} мин` : "Никогда"]),
+    onChange: async (v) => {
+      try { state.me = await api("/api/me", { method: "PUT", json: { auto_answer: Number(v) } }); toast(Number(v) ? `Отвечу за тебя через ${v} мин` : "Автоответ выключен"); }
+      catch (e) { toast(e.message, true); }
+    },
+  }));
+  f.append(el("p", "help", "Действует на новые вопросы. Опасные команды по-прежнему ждут твоего разрешения: автоответ их не подтверждает. В задачах из списка «Задачи» студия отвечает сразу: там тебя нет на связи."));
+}
 function renderNotify(body) {
   body.innerHTML = "";
   const f = el("div", "form");

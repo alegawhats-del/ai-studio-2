@@ -10,7 +10,7 @@ import uuid
 import logging
 import os
 
-from . import automem, checks, comfy, db, deliver, gpu, llm, mcp, paste, plan as planner, sched, selfupdate, term, tools
+from . import autoanswer, automem, checks, comfy, db, deliver, gpu, intent, llm, mcp, paste, plan as planner, sched, selfupdate, term, tools
 
 log = logging.getLogger("uvicorn.error")
 
@@ -307,11 +307,21 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             tool_defs += await mcp.tool_defs(full_user)
         except Exception as e:  # noqa: BLE001
             log.warning("mcp tools: %r", e)
-    # «ознакомься»: в этом ответе модель только читает — пишущих инструментов у неё просто нет
-    look_only = planner.read_only((db.get_message(job["user_mid"]) or {}).get("content") or "")
-    if look_only:
-        tool_defs = [t for t in tool_defs if t["function"]["name"] in planner.READ_TOOLS]
     allowed = {t["function"]["name"] for t in tool_defs}
+    # Чего хочет пользователь: сделать, ответить, обсудить или ознакомиться. Для трёх последних студия не выполняет меняющие действия.
+    # Сам список инструментов в запросе не трогаем: иначе сервер модели перечитывал бы весь чат при каждой смене типа.
+    um_text = (db.get_message(job["user_mid"]) or {}).get("content") or ""
+    intent_on = (agent_on or repo_on) and opts.get("think") != "steps" and not opts.get("voice")
+    req_kind = job.get("intent") or ""
+    if not req_kind:
+        prev_reply = db.q1("SELECT content FROM messages WHERE chat_id=? AND role='assistant' AND id<? ORDER BY id DESC LIMIT 1", (chat_id, amid)) or {}
+        req_kind = intent.quick(um_text, prev_reply.get("content") or "", opts)
+        if not req_kind and not intent_on:
+            req_kind = "do"
+    look_only = req_kind in intent.LOCKED
+
+    def lock():
+        allowed.intersection_update(planner.READ_TOOLS)
     # Роли: Архитектор (сильная модель) и Агент (лёгкая, с инструментами). «Авто» в режиме агента:
     # Архитектор составляет план → Агент выполняет его инструментами → Архитектор проверяет и при нужде возвращает на доработку.
     route = opts.get("route") or "auto"
@@ -325,6 +335,10 @@ async def run(amid: int, user: dict, decision: dict | None = None):
     orchestrate = llm.SPLIT and route == "auto" and agent_on and not steps_mode and not look_only
     gate = sched.gate(loop_role)
     job["role"] = loop_role
+    if req_kind:
+        job["intent"] = req_kind
+    if look_only:
+        lock()
     held = None
     held_gate = gate
     last_save = time.time()
@@ -362,9 +376,9 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             result = "Пользователь отклонил выполнение этой команды. Не повторяй её без изменений; предложи другой путь или спроси."
             part["status"] = "denied"
         elif call["name"] not in allowed:
-            result = ("Пользователь просил только ознакомиться: в этом ответе ничего не создаём, не меняем и не запускаем. Расскажи, что понял, и задай вопросы."
-                      if look_only else f"Инструмент {call['name']} в этом сообщении недоступен.")
-            part.update(status="error", error=result)
+            result = intent.REFUSE[req_kind] if look_only else f"Инструмент {call['name']} в этом сообщении недоступен."
+            job["blocked"] = job.get("blocked", 0) + (1 if look_only else 0)
+            part.update(status="denied" if look_only else "error", error=result)
         else:
             part["status"] = "running"
             try:
@@ -466,10 +480,29 @@ async def run(amid: int, user: dict, decision: dict | None = None):
             opts = dict(opts, think="")
             yield {"type": "status", "text": "Идёт генерация фото или видео: думаю в обычном режиме"}
         base = llm.build_messages(chat_id, full_user, job["user_mid"], opts, can_exec, ws, loop_role)
+        if not req_kind:
+            # тип запроса не очевиден: спрашиваем модель одним словом
+            yield {"type": "status", "text": "Понимаю, что нужно: ответить или сделать"}
+            tag = f"{amid}:intent"
+            try:
+                await gate.acquire(user["id"], tag)
+                try:
+                    req_kind = await asyncio.wait_for(intent.classify(base, tool_defs, loop_role), 90)
+                finally:
+                    gate.release(tag)
+            except Exception as e:  # noqa: BLE001 — модель не ответила: решаем по словам и работаем дальше
+                log.warning("intent chat=%s: %r", chat_id, e)
+            req_kind = req_kind or intent.guess(um_text)
+            job["intent"] = req_kind
+            look_only = req_kind in intent.LOCKED
+            if look_only:
+                lock()
+                orchestrate = False
+            save()
         if look_only:
             last = next((m for m in reversed(base) if m["role"] == "user"), None)
             if last is not None:
-                last["content"] = llm._append_text(last["content"], "\n\n" + planner.READ_NOTE)
+                last["content"] = llm._append_text(last["content"], "\n\n" + intent.NOTES[req_kind])
         if job.get("analysis"):
             base.append(_analysis_msg(job["analysis"], job.get("analysis_kind", "")))
         need_plan = orchestrate and not trace and not job.get("analysis_done")
@@ -756,6 +789,15 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                         trace.append({"role": "assistant", "content": step_text or ""})
                         continue
                     if planner.asks(step_text):
+                        if job.get("auto_n", 0) < 3 and db.q1("SELECT 1 FROM tasks WHERE chat_id=? AND status='running'", (chat_id,)):
+                            # задача из списка идёт без пользователя: ждать некого, отвечаем рекомендованным вариантом и работаем дальше
+                            job["auto_n"] = job.get("auto_n", 0) + 1
+                            auto = autoanswer.answer_text(autoanswer.picks(step_text), None)
+                            trace.append({"role": "assistant", "content": step_text})
+                            trace.append({"role": "user", "content": auto + "\nПродолжай работу. Больше не спрашивай: решения принимай сам и перечисли их в отчёте."})
+                            parts.append({"type": "user_note", "text": auto.split("\n", 1)[-1], "t": time.time(), "auto": True})
+                            yield {"type": "part", "index": len(parts) - 1, "part": parts[-1]}
+                            continue
                         job["asked"] = True  # вопрос задан: ни проверок, ни напоминаний про план — ждём ответа
                         break
                     # автопроверка: агент закончил, а в этом ответе менял файлы — студия сама гоняет быстрые проверки
@@ -1001,6 +1043,17 @@ async def run(amid: int, user: dict, decision: dict | None = None):
                     p["status"] = "error"
                     p["error"] = "Остановлено"
             job.pop("pending", None)
+            if final_status == "done" and not job.get("stopped"):
+                try:
+                    if job.get("asked"):
+                        # не ответит за заданное время — студия ответит рекомендованным вариантом
+                        auto = autoanswer.schedule(amid, chat_id, user["id"], _text_of(parts))
+                        if auto:
+                            parts.append(auto)
+                    elif look_only and (agent_on or repo_on):
+                        parts.append({"type": "lock", "kind": req_kind})  # кнопка «Сделать это» под ответом
+                except Exception as e:  # noqa: BLE001
+                    log.warning("reply tail chat=%s: %r", chat_id, e)
             save(status=final_status, error=error_text[:1000])
 
     if final_status == "done" and not job.get("stopped"):
